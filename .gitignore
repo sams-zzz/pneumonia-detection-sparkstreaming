@@ -1,0 +1,28 @@
+# Build / IDE
+target/
+project/target/
+project/project/
+.metals/
+.bloop/
+.bsp/
+.idea/
+.vscode/*
+!.vscode/settings.json
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Données : dataset original, images déposées, résultats, checkpoints, journaux
+data/
+output/
+checkpoint/
+checkpoints/
+logs/
+*.tmp
+
+# Modèles lourds (le modèle est fourni à part ; les métriques JSON dans artifacts/ restent versionnées)
+models/*.keras
+models/*.h5

@@ -1,0 +1,6 @@
+Images : 624   seuil : 0.5
+Accuracy : 0.7468   ROC AUC : 0.9235
+classe       précision    rappel        f1   support
+NORMAL           0.963     0.338     0.500       234
+PNEUMONIA        0.714     0.992     0.830       390
+Matrice de confusion (lignes = vérité, colonnes = prédiction) : NORMAL [79, 155]  PNEUMONIA [3, 387]
