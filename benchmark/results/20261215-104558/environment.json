@@ -1,0 +1,7 @@
+{
+  "machine": "Windows-10-10.0.26300-SP0",
+  "processeur": "Intel64 Family 6 Model 189 Stepping 1, GenuineIntel",
+  "cœurs logiques": 8,
+  "java": "openjdk version \"17.0.19\" 2026-04-21",
+  "python": "3.11.9"
+}

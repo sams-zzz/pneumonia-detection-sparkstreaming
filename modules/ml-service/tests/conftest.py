@@ -1,3 +1,8 @@
+# =====================================================================================================
+# FICHIER : modules/ml-service/tests/conftest.py
+# RÔLE    : fichier spécial de pytest, chargé automatiquement avant les tests de ce dossier. Il rend le
+#           package pneumonia_ml importable et fournit des images de test fabriquées (fixtures).
+# =====================================================================================================
 import io
 import sys
 from pathlib import Path
@@ -17,7 +22,8 @@ def make_image(fmt: str = "JPEG", size=(300, 260), mode: str = "L", seed: int = 
     channels = 1 if mode == "L" else 3
     pixels = rng.integers(0, 256, size=(size[1], size[0], channels), dtype=np.uint8).squeeze()
     buf = io.BytesIO()
-    Image.fromarray(pixels, mode=mode).save(buf, format=fmt)
+    img = Image.fromarray(pixels, mode="L" if mode == "L" else "RGB")
+    (img.convert(mode) if mode not in ("L", "RGB") else img).save(buf, format=fmt)
     return buf.getvalue()
 
 

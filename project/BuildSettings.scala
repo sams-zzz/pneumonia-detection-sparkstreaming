@@ -1,3 +1,9 @@
+// =====================================================================================================
+// FICHIER : project/BuildSettings.scala
+// RÔLE    : réglages sbt partagés par tous les modules : versions des bibliothèques, et options Java
+//           nécessaires pour faire tourner Spark 3.5 sur Java 17. Utilisé par build.sbt et modules/*/build.sbt.
+// =====================================================================================================
+
 import sbt.*
 import sbt.Keys.*
 
@@ -7,6 +13,7 @@ object BuildSettings {
   val sparkVersion     = "3.5.0"
   val typesafeConfig   = "1.4.3"
   val scalaTestVersion = "3.2.19"
+  val onnxRuntimeVersion = "1.19.2"
 
   /** Spark 3.5 accède à des classes internes du JDK : sous Java 17, il faut les "ouvrir" explicitement,
     * sinon on obtient des IllegalAccessError (ex. sun.nio.ch.DirectBuffer). Liste reprise de
@@ -40,6 +47,8 @@ object BuildSettings {
     Compile / run / outputStrategy := Some(StdoutOutput),
     Test / fork                   := true,
     Test / javaOptions           ++= sparkJava17Options ++ Seq("-Xmx2g"),
+    // sbt 2 met les classes dans un .jar par defaut ; les tests lisent leurs ressources comme des fichiers.
+    Test / exportJars             := false,
     Test / parallelExecution      := false
   )
 }

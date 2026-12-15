@@ -1,3 +1,10 @@
+// =====================================================================================================
+// FICHIER : ConsoleLog.scala (module common)
+// RÔLE    : afficher des messages lisibles dans le terminal, préfixés par l'heure et le nom du composant,
+//           par ex. "14:02:11 [consumer] INFO  En écoute sur ...".
+// UTILISÉ PAR : le Producer et le Consumer.
+// =====================================================================================================
+
 package common
 
 import java.time.LocalTime

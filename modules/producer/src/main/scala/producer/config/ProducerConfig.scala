@@ -1,41 +1,43 @@
+// =====================================================================================================
+// FICHIER : ProducerConfig.scala (module producer)
+// RÔLE    : regrouper tous les réglages du Producer (section producer.* de config.properties) dans un objet
+//           typé, les vérifier (validate) et les afficher (describe).
+// UTILISÉ PAR : FileProducer.main.
+// =====================================================================================================
+
 package producer.config
 
 import common.{FileUtils, PipelineConfig}
 
 import java.nio.file.{Files, Path}
 
-sealed trait RunMode
-object RunMode {
-  /** Envoie toutes les images pas encore envoyées, puis s'arrête. */
-  case object Once extends RunMode
-  /** Comme Once, puis continue de surveiller la source pour envoyer les nouvelles images qui y arrivent. */
-  case object Loop extends RunMode
-
-  def parse(raw: String): RunMode = raw.trim.toLowerCase match {
-    case "once" => Once
-    case "loop" => Loop
-    case other  => throw new IllegalArgumentException(s"producer.mode='$other' invalide (valeurs possibles : once, loop)")
-  }
-}
-
+/** Paramètres du Producer (section `producer.*` de config.properties).
+  *
+  * Les quatre paramètres demandés par le sujet : `batch-size`, `interval-ms`, `recursive` et `loop`.
+  * Les autres servent à rendre les expériences reproductibles (ordre, graine, nombre d'images) et traçables
+  * (journaux des lots et manifeste de publication).
+  */
 final case class ProducerConfig(
   appName: String,
   master: String,
   sourceDir: Path,
   destinationDir: Path,
-  batchSize: Int,
-  intervalMs: Long,
-  mode: RunMode,
-  pollIntervalMs: Long,
-  recursive: Boolean,
+  batchSize: Int,          // images publiées par lot
+  intervalMs: Long,        // période entre le DÉBUT de deux lots (cadence fixe, voir FileProducer.run)
+  recursive: Boolean,      // parcourir aussi les sous-dossiers de la source (NORMAL/, PNEUMONIA/)
+  loop: Boolean,           // rejouer le dataset en boucle (noms uniques à chaque tour)
+  maxImages: Int,          // nombre maximum d'images publiées pendant ce run (-1 = illimité)
   extensions: Set[String],
   shuffle: Boolean,
   shuffleSeed: Option[Long],
-  limit: Int,
-  copyParallelism: Int,
-  stateFile: Path,
-  batchLogFile: Path
+  copyParallelism: Int,    // nombre de tâches Spark pour copier un lot
+  stateFile: Path,         // images déjà publiées (pour ne pas les renvoyer au run suivant)
+  batchLogFile: Path,      // une ligne par lot
+  manifestFile: Path       // une ligne par image : heure exacte de publication (sert à mesurer la latence)
 ) {
+
+  /** Débit d'arrivée visé, en images par seconde. */
+  def targetRate: Double = if (intervalMs <= 0) Double.PositiveInfinity else batchSize * 1000.0 / intervalMs
 
   /** Liste des problèmes de configuration (vide si tout est correct). */
   def validate(): Seq[String] = {
@@ -44,8 +46,7 @@ final case class ProducerConfig(
       errors += s"producer.source-dir introuvable ou n'est pas un dossier : $sourceDir"
     if (batchSize <= 0) errors += s"producer.batch-size doit être > 0 (actuellement $batchSize)"
     if (intervalMs < 0) errors += s"producer.interval-ms doit être >= 0 (actuellement $intervalMs)"
-    if (pollIntervalMs <= 0) errors += s"producer.poll-interval-ms doit être > 0 (actuellement $pollIntervalMs)"
-    if (limit == 0 || limit < -1) errors += s"producer.limit doit valoir -1 (illimité) ou être > 0 (actuellement $limit)"
+    if (maxImages == 0 || maxImages < -1) errors += s"producer.max-images doit valoir -1 (illimité) ou être > 0 (actuellement $maxImages)"
     if (copyParallelism <= 0) errors += s"producer.copy-parallelism doit être > 0 (actuellement $copyParallelism)"
     val unsupported = extensions -- FileUtils.DefaultImageExtensions
     if (extensions.isEmpty || unsupported.nonEmpty)
@@ -57,13 +58,14 @@ final case class ProducerConfig(
   }
 
   def describe: String =
-    s"""source       = $sourceDir
+    s"""source       = $sourceDir (récursif=$recursive)
        |destination  = $destinationDir
-       |lots         = $batchSize image(s) toutes les $intervalMs ms, mode=${mode.toString.toLowerCase}
-       |extensions   = ${extensions.toSeq.sorted.mkString(",")} (récursif=$recursive)
-       |ordre        = ${if (shuffle) s"aléatoire (graine=${shuffleSeed.getOrElse("aucune")})" else "alphabétique"}
-       |limite       = ${if (limit < 0) "aucune" else limit}
-       |état         = $stateFile""".stripMargin
+       |lots         = $batchSize image(s) toutes les $intervalMs ms (débit visé ${fmtRate(targetRate)} img/s)
+       |boucle       = $loop, maximum = ${if (maxImages < 0) "aucun" else maxImages} image(s)
+       |ordre        = ${if (shuffle) s"aléatoire (graine=${shuffleSeed.getOrElse("aucune : ordre différent à chaque run")})" else "alphabétique"}
+       |journaux     = $batchLogFile, $manifestFile""".stripMargin
+
+  private def fmtRate(r: Double): String = if (r.isInfinite) "illimité" else f"$r%.1f"
 }
 
 object ProducerConfig {
@@ -75,16 +77,16 @@ object ProducerConfig {
     destinationDir  = c.path("pipeline.incoming-dir"),
     batchSize       = c.int("producer.batch-size"),
     intervalMs      = c.long("producer.interval-ms"),
-    mode            = RunMode.parse(c.string("producer.mode")),
-    pollIntervalMs  = c.long("producer.poll-interval-ms"),
     recursive       = c.boolean("producer.recursive"),
+    loop            = c.boolean("producer.loop"),
+    maxImages       = c.int("producer.max-images"),
     extensions      = c.list("producer.extensions").map(_.toLowerCase.stripPrefix(".")).toSet,
     shuffle         = c.boolean("producer.shuffle"),
     shuffleSeed     = c.optLong("producer.shuffle-seed"),
-    limit           = c.int("producer.limit"),
     copyParallelism = c.int("producer.copy-parallelism"),
     stateFile       = c.path("producer.state-file"),
-    batchLogFile    = c.path("producer.batch-log-file")
+    batchLogFile    = c.path("producer.batch-log-file"),
+    manifestFile    = c.path("producer.manifest-file")
   )
 
   /** Charge config.properties (+ surcharges `clé=valeur` passées en arguments). */

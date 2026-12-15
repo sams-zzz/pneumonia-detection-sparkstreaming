@@ -1,0 +1,8 @@
+phase,experiment,description,consumer.inference-batch-size,consumer.max-files-per-trigger,consumer.onnx-threads,consumer.trigger-interval-ms,producer.batch-size,producer.interval-ms,runs,target_rate,achieved_rate_mean,achieved_rate_std,e2e_fps_mean,e2e_fps_std,latency_p50_ms_mean,latency_p50_ms_std,latency_p95_ms_mean,latency_p95_ms_std,avg_batch_ms_mean,avg_batch_ms_std,avg_files_per_batch_mean,avg_files_per_batch_std,max_backlog_mean,max_backlog_std,utilization_mean,utilization_std,keeps_up,incidents
+P1,A,1 img/s (1 toutes les 1000 ms),16,50,1,1000,1,1000,1,1.0,1.0,,1.0,,1401.5,,2268.6,,989.5,,1.07,,3.0,,0.93,,1/1,0
+P1,B,5 img/s (5 toutes les 1000 ms),16,50,1,1000,5,1000,1,5.0,5.01,,4.81,,1940.5,,2798.0,,1257.8,,6.25,,20.0,,1.0,,0/1,0
+P1,C,10 img/s (10 toutes les 1000 ms),16,50,1,1000,10,1000,1,10.0,9.89,,7.3,,8085.0,,11625.8,,3398.4,,25.0,,120.0,,1.0,,0/1,0
+P1,D,40 img/s (10 toutes les 250 ms),16,50,1,1000,10,250,1,40.0,40.1,,20.16,,3720.5,,5723.0,,1922.4,,40.0,,140.0,,1.0,,0/1,0
+P1,E,80 img/s (20 toutes les 250 ms),16,50,1,1000,20,250,1,80.0,80.19,,22.75,,6129.0,,9953.1,,1781.7,,42.86,,260.0,,1.0,,0/1,0
+P1,F,200 img/s (50 toutes les 250 ms),16,50,1,1000,50,250,1,200.0,166.02,,22.94,,7110.5,,11620.1,,2158.2,,50.0,,300.0,,1.0,,,0
+P1,G,rafale : 300 images d'un coup (capacité),16,50,1,1000,300,0,1,,699.3,,23.29,,8111.0,,12499.0,,2031.8,,50.0,,300.0,,1.0,,,0

@@ -1,3 +1,9 @@
+// =====================================================================================================
+// FICHIER : modules/producer/build.sbt
+// RÔLE    : réglages sbt propres au module producer : son nom, ses bibliothèques et sa classe principale.
+//           (Les réglages communs à tous les modules sont dans project/BuildSettings.scala.)
+// =====================================================================================================
+
 name := "producer"
 
 // hadoop-common et slf4j-api ne sont plus déclarés : spark-core 3.5.0 les apporte déjà dans des versions

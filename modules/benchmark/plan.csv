@@ -1,0 +1,23 @@
+phase,experiment,description,images,repeats,producer.batch-size,producer.interval-ms,consumer.trigger-interval-ms,consumer.max-files-per-trigger,consumer.onnx-threads,consumer.inference-batch-size
+P1,A,1 img/s,40,3,1,1000,2000,200,1,16
+P1,B,5 img/s,200,3,5,1000,2000,200,1,16
+P1,C,10 img/s,400,3,5,500,2000,200,1,16
+P1,D,15 img/s,600,3,15,1000,2000,200,1,16
+P1,E,20 img/s,800,3,10,500,2000,200,1,16
+P1,F,25 img/s,1000,3,25,1000,2000,200,1,16
+P1,G,30 img/s,1200,3,15,500,2000,200,1,16
+P1,H,40 img/s,1600,3,20,500,2000,200,1,16
+P1,R,rafale : 600 images d'un coup (capacité),600,3,600,0,2000,600,1,16
+P2,T500,trigger 500 ms à 15 img/s,600,3,15,1000,500,600,1,16
+P2,T1000,trigger 1000 ms à 15 img/s,600,3,15,1000,1000,600,1,16
+P2,T2000,trigger 2000 ms à 15 img/s,600,3,15,1000,2000,600,1,16
+P2,T5000,trigger 5000 ms à 15 img/s,600,3,15,1000,5000,600,1,16
+P3,M50,rafale - maxFilesPerTrigger 50,600,3,600,0,1000,50,1,16
+P3,M100,rafale - maxFilesPerTrigger 100,600,3,600,0,1000,100,1,16
+P3,M200,rafale - maxFilesPerTrigger 200,600,3,600,0,1000,200,1,16
+P3,M600,rafale - maxFilesPerTrigger 600,600,3,600,0,1000,600,1,16
+P4,TH1,rafale - 1 thread ONNX par tâche,600,3,600,0,2000,600,1,16
+P4,TH2,rafale - 2 threads ONNX par tâche,600,3,600,0,2000,600,2,16
+P4,TH0,rafale - threads ONNX par défaut,600,3,600,0,2000,600,0,16
+P4,IB1,rafale - 1 image par appel ONNX,600,3,600,0,2000,600,1,1
+P4,IB32,rafale - 32 images par appel ONNX,600,3,600,0,2000,600,1,32

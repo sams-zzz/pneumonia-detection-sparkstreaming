@@ -1,9 +1,16 @@
+// =====================================================================================================
+// FICHIER : FileBatcher.scala (module producer)
+// RÔLE    : découper la suite des images à envoyer en lots de batch-size images.
+// UTILISÉ PAR : FileProducer.run.
+// =====================================================================================================
+
 package producer.helpers
 
-/** Splits a sequence of items into fixed-size batches, in order. */
+/** Découpe une suite d'éléments en lots de taille fixe, dans l'ordre (le dernier lot peut être plus petit).
+  * Fonctionne aussi sur une suite infinie (mode loop) : les lots sont produits au fur et à mesure. */
 object FileBatcher {
-  def batch[T](items: Seq[T], size: Int): Iterator[Seq[T]] = {
+  def batch[T](items: IterableOnce[T], size: Int): Iterator[Seq[T]] = {
     require(size > 0, s"batch size must be > 0, got $size")
-    items.grouped(size)
+    items.iterator.grouped(size)
   }
 }

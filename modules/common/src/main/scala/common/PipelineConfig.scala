@@ -1,3 +1,10 @@
+// =====================================================================================================
+// FICHIER : PipelineConfig.scala (module common)
+// RÔLE    : lire config.properties et donner aux autres modules (Producer, Consumer) des valeurs typées
+//           (texte, nombre, booléen, chemin), avec des messages d'erreur clairs si une valeur est fausse.
+// UTILISÉ PAR : ProducerConfig.load (producer) et ConsumerConfig.load (consumer).
+// =====================================================================================================
+
 package common
 
 import com.typesafe.config.{Config, ConfigException, ConfigFactory, ConfigParseOptions, ConfigSyntax}
@@ -45,6 +52,9 @@ final class PipelineConfig private (val config: Config, val configFile: Path) {
   /** Chemin absolu et normalisé. */
   def path(key: String): Path = PipelineConfig.resolvePath(projectRoot, string(key), key)
 
+  /** Chemin optionnel : None si la valeur est vide. */
+  def optPath(key: String): Option[Path] = optString(key).map(v => PipelineConfig.resolvePath(projectRoot, v, key))
+
   private def number[T](key: String)(parse: String => T): T = {
     val raw = string(key)
     try parse(raw)
@@ -64,38 +74,48 @@ object PipelineConfig {
     """pipeline.dataset-dir=data/chest_xray
       |pipeline.incoming-dir=data/incoming
       |pipeline.output-dir=output/predictions
+      |pipeline.aggregates-dir=output/aggregates
       |pipeline.logs-dir=logs
       |pipeline.model-path=models/classifier.keras
+      |pipeline.onnx-model-path=models/classifier.onnx
       |pipeline.artifacts-dir=artifacts
+      |pipeline.benchmark-dir=benchmark
       |producer.app-name=PneumoniaImageProducer
       |producer.master=local[*]
       |producer.source-dir=data/chest_xray/test
       |producer.batch-size=5
-      |producer.interval-ms=3000
-      |producer.mode=once
-      |producer.poll-interval-ms=5000
+      |producer.interval-ms=1000
       |producer.recursive=true
+      |producer.loop=false
+      |producer.max-images=-1
       |producer.extensions=jpg,jpeg,png
       |producer.shuffle=true
-      |producer.shuffle-seed=
-      |producer.limit=-1
+      |producer.shuffle-seed=42
       |producer.copy-parallelism=4
       |producer.state-file=checkpoint/producer/sent-files.txt
       |producer.batch-log-file=logs/producer-batches.csv
+      |producer.manifest-file=logs/producer-manifest.csv
       |consumer.app-name=PneumoniaStreamingConsumer
       |consumer.master=local[*]
-      |consumer.trigger-interval-ms=5000
+      |consumer.trigger-interval-ms=1000
       |consumer.max-files-per-trigger=50
       |consumer.max-file-bytes=20971520
       |consumer.extensions=jpg,jpeg,png
       |consumer.checkpoint-dir=checkpoint/consumer
       |consumer.batch-log-file=logs/consumer-batches.csv
-      |ml.service-url=http://127.0.0.1:8000
-      |ml.request-batch-size=16
-      |ml.request-timeout-ms=60000
-      |ml.max-retries=4
-      |ml.retry-backoff-ms=1000
-      |ml.startup-wait-seconds=180
+      |consumer.inference-batch-size=16
+      |consumer.onnx-threads=1
+      |consumer.model-wait-seconds=180
+      |consumer.shuffle-partitions=4
+      |consumer.aggregations=true
+      |consumer.window-duration=10 seconds
+      |consumer.watermark=30 seconds
+      |consumer.aggregates-trigger-ms=5000
+      |consumer.ready-file=
+      |ml.threshold=0.5
+      |ml.image-size=150
+      |ml.min-image-side=100
+      |dashboard.refresh-seconds=5
       |""".stripMargin
 
   private val PropertiesSyntax = ConfigParseOptions.defaults().setSyntax(ConfigSyntax.PROPERTIES)

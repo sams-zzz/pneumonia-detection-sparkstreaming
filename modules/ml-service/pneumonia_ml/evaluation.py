@@ -1,4 +1,10 @@
 """Calcul et export des métriques d'évaluation (sur un jeu de test indépendant uniquement)."""
+# =====================================================================================================
+# FICHIER : modules/ml-service/pneumonia_ml/evaluation.py
+# RÔLE    : calculer la qualité du modèle sur le jeu de test (justesse, AUC, sensibilité, spécificité,
+#           matrice de confusion), tableau par seuil, image de la matrice de confusion, écriture JSON.
+# UTILISÉ PAR : train_model.py (commandes train et evaluate) ; résultats dans artifacts/, affichés par le dashboard.
+# =====================================================================================================
 from __future__ import annotations
 
 import json

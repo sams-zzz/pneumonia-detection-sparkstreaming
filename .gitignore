@@ -23,6 +23,18 @@ checkpoints/
 logs/
 *.tmp
 
-# Modèles lourds (le modèle est fourni à part ; les métriques JSON dans artifacts/ restent versionnées)
+# Modèles : le modèle Keras (lourd) est fourni à part. Le modèle EXPORTÉ models/classifier.onnx (~19 Mo) est un
+# livrable demandé ("fichier du modèle exporté") : il est versionné. Les métriques JSON (artifacts/) aussi.
 models/*.keras
 models/*.h5
+models/*.onnx
+!models/classifier.onnx
+.models/
+
+# Benchmarks : données brutes de chaque run (copies d'images, checkpoints, logs) ignorées ;
+# les résultats (benchmark/results/<session>/results.csv, summary.md...) sont versionnés.
+benchmark/runs/
+benchmark/results/runs/
+
+# macOS
+.DS_Store

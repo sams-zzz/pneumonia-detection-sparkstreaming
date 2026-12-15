@@ -1,3 +1,11 @@
+// =====================================================================================================
+// FICHIER : ImageNaming.scala (module common)
+// RÔLE    : définir le nom donné à chaque image déposée dans data/incoming, ex.
+//           "test__PNEUMONIA__person1_virus_6.jpeg", pour garder la vraie classe (utile à l'évaluation)
+//           et éviter que deux images de même nom s'écrasent.
+// UTILISÉ PAR : le Producer (encode / inferOrigin) et le Consumer (decode pour remplir true_label).
+// =====================================================================================================
+
 package common
 
 import java.nio.file.Path

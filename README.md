@@ -1,310 +1,416 @@
-# Détection de pneumonie en streaming — Spark Structured Streaming + Keras + Streamlit
+# Détection de pneumonie en streaming — Spark Structured Streaming + ONNX + Streamlit
 
 > ⚠️ **Projet pédagogique.** Ce n'est pas un dispositif médical. Les prédictions ne doivent jamais servir à
 > poser ou orienter un diagnostic.
 
 ## 1. Contexte et objectif
 
-Le projet simule l'arrivée en continu de radiographies thoraciques et les classe automatiquement en
-**NORMAL** ou **PNEUMONIA**.
+Le projet simule l'arrivée en continu de radiographies thoraciques, les classe en **NORMAL** ou **PNEUMONIA**
+au fil de l'eau, et **mesure le débit réel (images/s) et la latence** du pipeline complet.
 
-1. Un **Producer** (Scala, Spark Core) dépose les images du dataset par lots, à intervalle régulier.
-2. Un **Consumer** (Scala, Spark Structured Streaming) détecte chaque nouveau fichier, le valide, le fait
-   classer par le modèle, puis écrit un résultat structuré (Parquet).
-3. Un **service ML** (Python, Keras) gère le modèle : audit, évaluation et ré-entraînement éventuel, hors ligne.
-   Il expose aussi l'API d'inférence.
-4. Un **tableau de bord Streamlit** affiche les résultats du pipeline, sans refaire aucune prédiction.
+1. Un **service ML** (Python, Keras), **hors ligne** : il entraîne et évalue le modèle sur le dataset étiqueté,
+   puis l'**exporte au format ONNX** (`models/classifier.onnx`). Après le streaming, il relit les résultats
+   pour mesurer la justesse sur le flux.
+2. Un **Producer** (Scala, Spark Core) publie les images du dataset par lots, à **cadence fixe**.
+3. Un **Consumer** (Scala, Spark Structured Streaming) détecte chaque nouveau fichier, le valide, le prépare,
+   **charge le modèle ONNX et fait lui-même la prédiction** (ONNX Runtime, dans la JVM), puis écrit le résultat
+   avec `writeStream.format("parquet")`. Il calcule aussi des agrégations en temps réel (fenêtres + watermark).
+4. Un **tableau de bord Streamlit** affiche résultats, performances et benchmarks, sans refaire aucun calcul.
+5. Des **benchmarks** font varier taille des lots, intervalle, déclenchement, admission et réglages du modèle.
 
-Le modèle est celui du notebook Kaggle `yahiaag/pneum-detect` (`models/classifier.keras`), réutilisé tel quel.
+Aucun service n'est appelé pendant le streaming : pas d'API, pas de réseau. Le seul lien entre Python et Scala
+est le fichier `.onnx` (et, dans l'autre sens, les fichiers de `output/`).
 
 ## 2. Architecture
 
 ```mermaid
 flowchart LR
-  DS[("Dataset étiqueté<br/>chest_xray/train · val · test")]
-  subgraph ML["Service ML (Python)"]
-    TR["train_model.py<br/>évaluation / entraînement<br/>(hors ligne, une fois)"]
-    API["app.py — API FastAPI<br/>/health · /predict"]
-  end
-  M[("models/classifier.keras<br/>+ artifacts/metrics.json")]
+  SRC[("data/chest_xray/test<br/>(source)")]
   P["Producer<br/>Scala · Spark Core"]
-  IN[("data/incoming<br/>répertoire surveillé")]
-  C["Consumer<br/>Scala · Structured Streaming"]
+  DEST[("data/incoming<br/>(dest/ surveillé)")]
+  C["Consumer<br/>Scala · Structured Streaming<br/>+ ONNX Runtime"]
+  OUT[("output/<br/>predictions (Parquet)<br/>aggregates (CSV)")]
+  ML["Service ML<br/>Python (hors ligne)"]
+  M{{"models/classifier.onnx"}}
+  ST["Streamlit"]
   CK[("checkpoint/consumer")]
-  OUT[("output/predictions<br/>Parquet par micro-batch")]
-  ST["Streamlit<br/>modules/dashboard"]
+  LOGS[("logs/ : métriques<br/>+ manifeste")]
 
-  DS -->|"① images étiquetées train/val"| TR
-  DS -->|"② images test/ (évaluation)"| TR
-  TR -->|"③ export du modèle + métriques"| M
-  M -->|"④ chargement au démarrage (une fois)"| API
-  DS -->|"⑤ lecture des images à diffuser"| P
-  P -->|"⑥ copie atomique par lots"| IN
-  IN -->|"⑦ détection des nouveaux fichiers"| C
-  C -->|"⑧ POST /predict (octets des images)"| API
-  API -->|"⑨ classe + probabilité"| C
-  C <-->|"⑩ offsets, fichiers vus, commits"| CK
-  C -->|"⑪ résultats structurés"| OUT
-  OUT -->|"⑫ lecture périodique"| ST
-  M -.->|"métriques hors ligne"| ST
+  SRC -->|"① lecture (sc.binaryFiles)"| P
+  P -->|"② écriture par lots (FileUtil.copy + renommage atomique)"| DEST
+  DEST -->|"③ nouveau fichier"| C
+  C -->|"④ écriture des résultats"| OUT
+  OUT -->|"⑤ lecture (monitor)"| ML
+  ML -->|"⑥ export du modèle"| M
+  M -->|"⑦ chargement du modèle (au démarrage)"| C
+  OUT -->|"⑧ visualisation"| ST
+  C <--> CK
+  P --> LOGS
+  C --> LOGS
+  LOGS --> ST
 ```
 
-| Flèche | Signification |
-|---|---|
-| ① ② | Le dataset **étiqueté** alimente l'entraînement et l'évaluation. Il est lu, jamais modifié. |
-| ③ | `train_model.py` **exporte** le modèle et écrit ses métriques. Cela se fait une fois, pas à chaque image. |
-| ④ | L'API **charge** le modèle exporté au démarrage. C'est le transfert « modèle → inférence ». |
-| ⑤ ⑥ | Le Producer lit les images et les **copie** par lots dans le répertoire surveillé. |
-| ⑦ | Le Consumer **surveille** ce répertoire : chaque nouveau fichier est traité une seule fois. |
-| ⑧ ⑨ | Pour chaque micro-batch, le Consumer **envoie** les images à l'API, qui **renvoie** classe et score. |
-| ⑩ | Le checkpoint permet la **reprise** sans retraiter ce qui est déjà validé. |
-| ⑪ ⑫ | Le Consumer **écrit** dans `output/`, et Streamlit **lit** `output/`. Il n'y a aucun lien direct entre eux. |
+Les numéros ① à ⑧ sont ceux du schéma du cours.
 
-**La flèche manquante du schéma du cours.** Le schéma initial montrait « le service ML entraîne et exporte le
-modèle » et « le Consumer utilise le modèle », sans flèche entre le **modèle exporté** et le composant qui fait
-l'inférence. La flèche la plus probablement attendue est donc **④ : modèle exporté → inférence**. Elle va du
-modèle vers l'inférence (le modèle est *chargé*), et non du Consumer vers le service ML.
+| Flèche | Signification | Code |
+|---|---|---|
+| ① ② | Le Producer découvre les images avec `sc.binaryFiles`, puis les **publie** par lots avec `sc.parallelize(...).foreachPartition` et `FileUtil.copy` de Hadoop, suivi d'un renommage atomique. | `producer/Producer.scala`, `helpers/AtomicCopier.scala` |
+| ③ | Le Consumer **surveille** `data/incoming` (`readStream.format("binaryFile")`) : chaque nouveau fichier est traité une seule fois (checkpoint). | `consumer/StreamingJob.scala` |
+| ④ | Le Consumer **écrit** une ligne par fichier avec `writeStream.format("parquet").start("output/predictions")`, et les agrégations dans `output/aggregates`. | `StreamingJob.start`, `Aggregations.scala` |
+| ⑤ | Le service ML **lit** les résultats et mesure la justesse sur le flux (`monitor`). | `train_model.py monitor` |
+| ⑥ | Le service ML **exporte** le modèle Keras en ONNX, après avoir vérifié que les deux donnent les mêmes probabilités. | `train_model.py export`, `pneumonia_ml/onnx_export.py` |
+| ⑦ | Le Consumer **charge** le modèle ONNX au démarrage (et le recharge si un nouvel export apparaît). | `consumer/OnnxModel.scala` |
+| ⑧ | Streamlit **lit** `output/` et `logs/`. Il n'a aucun lien direct avec Spark. | `modules/dashboard/app.py` |
 
-Deux autres candidates possibles : ① (dataset → service ML) et ⑫ (output → Streamlit). Le commentaire exact du
-professeur n'étant pas connu, ce schéma les dessine toutes explicitement.
+### Le Consumer en détail : les 5 étapes du sujet, dans une seule requête
 
-**Adaptation assumée par rapport au schéma du cours.** Le modèle n'est pas chargé *dans* la JVM du Consumer :
-il est chargé par une API Python appelée par le Consumer (flèches ⑧ et ⑨). Le choix est justifié en section 3.
+| Étape du sujet | Implémentation | Où ça s'exécute |
+|---|---|---|
+| 1. Read | `spark.readStream.format("binaryFile").option("maxFilesPerTrigger", …)` | Spark (découverte des nouveaux fichiers) |
+| 2. Parse | `Dataset[IncomingFile]` : chemin, date, taille, octets | Tâches Spark |
+| 3. Transform | validation (extension, taille, signature), décodage, conversion RGB, redimensionnement bicubique 150×150, /255 | Tâches Spark, `mapPartitions` (`ImageValidation`, `ImagePreprocessing`) |
+| 4. Score / Predict | une session ONNX par JVM, partagée par les tâches ; prédiction par groupes de 16 images | Tâches Spark (`BatchInference`, `OnnxModel`) |
+| 5. Write | `writeStream.format("parquet")` + `observe()` (compteurs) + `StreamingQueryListener` (métriques) | Spark |
+
+Les partitions d'un micro-batch sont traitées **en parallèle** (une tâche par cœur en `local[*]`) : il n'y a pas
+de goulot d'étranglement unique.
+
+### Chronologie d'une image (sert à mesurer la latence)
+
+| Instant | Événement | Où c'est enregistré |
+|---|---|---|
+| T1 | le fichier devient visible dans `data/incoming` | manifeste du Producer (`logs/producer-manifest.csv`, `published_at_ms`) |
+| T2 | le micro-batch qui le prend démarre | `logs/consumer-batches.csv` (`trigger_start_ms`) |
+| T3 → T4 | prétraitement puis inférence | Parquet (`processing_started_at`, `processed_at`, `preprocess_ms`, `inference_ms`) |
+| T5 | le micro-batch est écrit **et validé** (checkpoint) | `logs/consumer-batches.csv` (`committed_at_ms`) |
+
+**Latence de bout en bout = T5 − T1.** Au-dessus de T1, le Producer travaille à son rythme ; à partir de T2,
+tout se passe dans un micro-batch, de façon synchrone, jusqu'au commit (T5).
+
+**Le point délicat : préparer les images exactement comme à l'entraînement.** Le modèle a appris sur des images
+préparées par Pillow (Python). En streaming, c'est le Consumer Scala qui les prépare (`ImagePreprocessing.scala`) :
+il reproduit Pillow **à l'identique** (algorithme de redimensionnement porté ligne à ligne). Vérifié par
+`PreprocessingParitySpec` (zéro pixel de différence) et de bout en bout : sur une même image, la probabilité du
+Consumer (Scala + ONNX) et celle de Keras (Python + Pillow) diffèrent de moins de 2e-6.
 
 ## 3. Choix techniques importants
 
 | Sujet | Choix | Raison |
 |---|---|---|
-| Source streaming | `binaryFile` avec schéma explicite | En streaming, Spark exige un schéma pour une source de fichiers. `binaryFile` fournit les octets bruts, nécessaires pour reproduire exactement le prétraitement Python. Le format `image` décode lui-même en Java, différemment de Pillow. |
-| Inférence | API HTTP Python (FastAPI) | Le prétraitement doit être **identique** à celui de l'entraînement. L'option ONNX dans la JVM imposerait de réécrire en Scala le redimensionnement bicubique de Pillow, qui n'est pas reproductible au pixel près, et la conversion `tf2onnx` d'un modèle Keras 3 est fragile. Ici, une seule fonction Python (`pneumonia_ml/preprocessing.py`) sert à l'entraînement, à l'évaluation et à l'inférence. Un test vérifie l'égalité exacte avec le code du notebook. |
-| Appel du modèle | `Dataset.mapPartitions` avec un lot HTTP de 16 images | On reste dans l'API Dataset, sans RDD. Il y a un client HTTP par partition et un appel par lot, et non un appel par image. |
-| Écriture | `foreachBatch` → `output/predictions/batch_<id>/` en mode overwrite | Un micro-batch rejoué après une panne **réécrit son propre dossier** : il n'y a pas de doublon. |
-| Copie Producer | Copie vers `.<nom>.tmp`, puis renommage `ATOMIC_MOVE` | Spark ignore les fichiers commençant par `.` et ne voit le fichier qu'une fois complet. |
-| Nommage | `test__PNEUMONIA__person1_virus_6.jpeg` | Garde la vérité terrain (pour mesurer la justesse dans Streamlit) et évite les collisions de noms. Le label n'est **jamais** envoyé au modèle. |
-| Producer + Spark Core | Chaque lot devient `sc.parallelize(tâches).map(copie).collect()` | Les copies se font en parallèle sur les executors, et le driver récupère le résultat de chaque copie. |
+| Inférence | Modèle **ONNX** exécuté dans la JVM du Consumer (ONNX Runtime Java 1.19.2) | Architecture du cours : le service ML exporte, le Consumer charge. Pas d'API ni de réseau pendant le streaming. |
+| Export Keras → ONNX | Traduction couche par couche (`onnx_export.py`) + vérification numérique | Le CNN n'utilise que Conv2D, MaxPooling2D, Flatten, Dense, Dropout. L'export est **refusé** si ONNX et Keras diffèrent de plus de 1e-4. |
+| Métadonnées du modèle | Version, seuil, taille d'image et classes écrits **dans** le .onnx | Une seule source de vérité : le Consumer les lit. |
+| Session ONNX | Une par JVM, partagée ; `consumer.onnx-threads` threads par appel (1 par défaut) | ONNX Runtime accepte des appels simultanés sur une session. Avec `local[*]`, N tâches × N threads se disputeraient les cœurs. |
+| Prétraitement en Scala | Portage exact de Pillow ; un seul canal redimensionné pour une image en niveaux de gris | Pas de *training/serving skew*. Le raccourci niveaux de gris donne le même résultat au bit près, ~35 % plus vite. |
+| Écriture | `writeStream.format("parquet")` (puits fichier de Spark) | Demandé par le sujet. Les fichiers ne sont enregistrés dans `_spark_metadata` qu'une fois le micro-batch validé : un rejeu ne crée pas de doublon. |
+| Métriques | `Dataset.observe` + `StreamingQueryListener` | Aucune action Spark supplémentaire : mesurer ne ralentit pas le pipeline (l'ancienne version relisait le Parquet deux fois par micro-batch). |
+| Agrégations | Fenêtres de 10 s sur l'heure d'arrivée + watermark de 30 s ; tableau vérité × prédiction | Points clés du cours (temps d'événement, watermark, état borné). Calculées en relisant `output/` comme un flux : le modèle n'est pas rappelé. |
+| Producer | `sc.binaryFiles`, `parallelize().foreachPartition`, `FileUtil.copy`, cadence fixe | Exactement le sujet, et un débit d'arrivée contrôlé (batch-size / interval) pour les benchmarks. |
+| Publication atomique | Copie vers `.<nom>.tmp` dans le même dossier, puis renommage `ATOMIC_MOVE` | Spark ignore les fichiers commençant par `.` et ne voit le fichier qu'une fois complet. |
+| Nommage | `test__PNEUMONIA__person1_virus_6.jpeg` (`c001-…` en mode boucle) | Garde la vérité terrain pour mesurer la justesse ; le label n'est **jamais** donné au modèle. |
+| Statuts | `OK` / `REJECTED` (fichier inexploitable) / `FAILED` (erreur du modèle) | Aucune image ne disparaît : chaque fichier a une ligne, et les erreurs sont comptées. |
 
 ## 4. Arborescence
 
 ```
-SPARK-STREAMING-PNEUMONIA/
+pneumonia-detection-sparkstreaming/
 ├── config.properties            ← configuration centralisée (tous les composants)
-├── build.sbt                    ← projet racine + 3 modules
-├── project/
-│   ├── build.properties         ← sbt 2.0.0
-│   └── BuildSettings.scala      ← versions, options JVM Java 17 pour Spark
+├── build.sbt                    ← projet racine + 4 modules
+├── project/BuildSettings.scala  ← versions (Spark 3.5.0, ONNX Runtime 1.19.2), options JVM Java 17
 ├── modules/
-│   ├── common/                  ← PipelineConfig, FileUtils, ImageNaming, WindowsSupport
-│   ├── producer/                ← FileProducer (Producer.scala), ProducerConfig, AtomicCopier, SentFilesState, BatchLog
-│   ├── consumer/                ← StreamingJob, BatchInference, InferenceClient, ImageValidation, Records
-│   ├── ml-service/              ← app.py (API), train_model.py, pneumonia_ml/ (code partagé), tests/
+│   ├── common/                  ← PipelineConfig, CsvLog, FileUtils, ImageNaming, WindowsSupport
+│   ├── producer/                ← FileProducer, ProducerConfig, AtomicCopier, BatchLog/ManifestLog, SentFilesState
+│   ├── consumer/                ← StreamingJob, BatchInference, OnnxModel, ImagePreprocessing, ImageValidation,
+│   │                              MetricsListener, Aggregations, ModelBenchmark, Records
+│   ├── benchmark/               ← plan.csv, run_benchmark.py, analysis.py, WriteLauncher.scala, tests/
+│   ├── ml-service/              ← train_model.py, pneumonia_ml/, notebooks/training.ipynb, tests/
 │   └── dashboard/               ← app.py (Streamlit), results_reader.py, tests/
-├── models/classifier.keras      ← modèle exporté (non versionné)
-├── artifacts/                   ← métriques, matrices de confusion, rapports
+├── models/classifier.keras      ← modèle Keras (non versionné, fourni à part)
+├── models/classifier.onnx       ← modèle exporté, chargé par le Consumer (versionné : livrable)
+├── artifacts/                   ← métriques, matrices de confusion, rapports d'export et de streaming
+├── benchmark/results/           ← résultats des benchmarks (versionnés) ; benchmark/runs/ = données brutes
 ├── data/chest_xray/             ← dataset original (non versionné, jamais modifié)
-├── data/incoming/               ← répertoire surveillé (déposé par le Producer)
-├── output/predictions/          ← résultats Parquet du Consumer
-├── checkpoint/consumer/         ← checkpoint Structured Streaming
-├── checkpoint/producer/         ← mémoire des images déjà envoyées
-├── logs/                        ← producer-batches.csv, consumer-batches.csv
+├── data/incoming/               ← répertoire surveillé (publié par le Producer)
+├── output/predictions/          ← résultats Parquet du Consumer (+ _spark_metadata)
+├── output/aggregates/           ← window_counts.csv, stats_by_label.csv
+├── checkpoint/                  ← checkpoint Structured Streaming (consumer/) et mémoire du Producer (producer/)
+├── logs/                        ← producer-batches.csv, producer-manifest.csv, consumer-batches.csv
 └── scripts/                     ← .ps1 (Windows) et .sh (macOS/Linux)
 ```
 
-## 5. Prérequis (Windows)
+## 5. Prérequis
 
 | Outil | Version | Vérification |
 |---|---|---|
 | JDK | **17** (ex. Eclipse Temurin 17) | `java -version` |
 | sbt | 2.0.0 (fixé par `project/build.properties` ; tout lanceur sbt récent le télécharge) | `sbt --version` |
-| Python | **3.12** ou 3.11 (TensorFlow n'est pas disponible pour 3.14) | `py -3.12 --version` |
-| Hadoop winutils | `winutils.exe` + `hadoop.dll` pour **Hadoop 3.3.x** | `.\scripts\check-env.ps1` |
+| Python | **3.12** ou 3.11 (TensorFlow n'est pas disponible pour toutes les plateformes en 3.13+) | `py -3.12 --version` |
+| Windows uniquement | `winutils.exe` + `hadoop.dll` pour **Hadoop 3.3.x**, Visual C++ Redistributable x64 (ONNX Runtime) | `.\scripts\check-env.ps1` |
 
 **winutils (obligatoire sous Windows).** Spark écrit le checkpoint et les fichiers Parquet via Hadoop, qui a
 besoin de ces binaires natifs sous Windows.
 1. Récupérez `winutils.exe` et `hadoop.dll` compilés pour Hadoop 3.3.x (par exemple dans le dépôt GitHub
-   `cdarlint/winutils`, dossier `hadoop-3.3.5/bin`).
-2. Copiez-les dans `C:\hadoop\bin`.
-3. Dans PowerShell, exécutez :
+   `cdarlint/winutils`, dossier `hadoop-3.3.5/bin`), copiez-les dans `C:\hadoop\bin`.
+2. Dans PowerShell :
    ```powershell
    [Environment]::SetEnvironmentVariable("HADOOP_HOME", "C:\hadoop", "User")
    [Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\hadoop\bin", "User")
    ```
-4. Rouvrez le terminal. Le Consumer vérifie ce point au démarrage et affiche un message clair s'il manque.
+3. Rouvrez le terminal. Le Producer et le Consumer vérifient ce point au démarrage.
 
 ## 6. Installation
 
-Toutes les commandes se lancent dans **PowerShell**, depuis la **racine du projet**.
+Depuis la **racine du projet** (PowerShell sous Windows ; remplacer `.ps1` par `.sh` sous macOS/Linux).
 
 ```powershell
-# 1. Environnement Python (crée .venv et installe TensorFlow, FastAPI, Streamlit…)
+# 1. Environnement Python (.venv : TensorFlow, ONNX, Streamlit, pandas…)
 .\scripts\setup-python.ps1
 # Si PowerShell refuse les scripts : Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
-# 2. Modèle : placer le classifieur fourni dans models\classifier.keras
+# 2. Modèle Keras : placer le classifieur fourni dans models\classifier.keras
 #    (le fichier "classifier.zip" fourni EST un .keras : il suffit de le renommer)
-Copy-Item ..\classifier.zip models\classifier.keras
 
-# 3. Dataset : soit le copier dans data\chest_xray, soit indiquer son chemin dans config.properties
-# 4. Vérifier l'environnement
+# 3. Dataset : le copier dans data\chest_xray, ou indiquer son chemin dans config.properties
+
+# 4. Exporter le modèle au format ONNX (models\classifier.onnx, chargé par le Consumer)
+.\scripts\export-model.ps1
+#    puis le versionner (livrable "fichier du modèle exporté") : git add models/classifier.onnx
+
+# 5. Vérifier l'environnement, puis compiler et tester (sbt télécharge Spark et ONNX Runtime pour Java)
 .\scripts\check-env.ps1
-
-# 5. Compiler et lancer les tests Scala
 sbt compile test
 ```
 
-## 7. Configuration des chemins (`config.properties`)
+## 7. Configuration (`config.properties`)
 
-Tous les composants lisent ce fichier. Un chemin **relatif** est relatif au dossier du fichier, c'est-à-dire la
-racine du projet.
-
-```properties
-# Dataset ailleurs sur le disque : utiliser des / (ou doubler les \\)
-pipeline.dataset-dir=C:/Users/moi/datasets/chest_xray
-producer.source-dir=C:/Users/moi/datasets/chest_xray/test
-```
-
-> Dans un fichier `.properties`, `\` est un caractère d'échappement : `C:\Users` deviendrait `C:Users`.
-> Les programmes détectent ce cas et s'arrêtent avec un message explicite.
+Tous les composants lisent ce fichier. Un chemin **relatif** est relatif à la racine du projet. Dans un fichier
+`.properties`, `\` est un caractère d'échappement : écrivez `C:/Users/...` (les programmes détectent l'erreur).
+Toute clé peut être surchargée en ligne de commande : `.\scripts\run-producer.ps1 producer.batch-size=10`.
 
 | Clé | Rôle | Défaut |
 |---|---|---|
-| `pipeline.dataset-dir` | Racine du dataset (train/val/test) | `data/chest_xray` |
 | `producer.source-dir` | Images diffusées par le Producer | `data/chest_xray/test` |
-| `pipeline.incoming-dir` | Répertoire surveillé | `data/incoming` |
-| `pipeline.output-dir` | Résultats Parquet | `output/predictions` |
-| `consumer.checkpoint-dir` | Checkpoint du streaming | `checkpoint/consumer` |
-| `pipeline.model-path` | Modèle exporté | `models/classifier.keras` |
-| `producer.batch-size` / `producer.interval-ms` | Taille des lots / pause entre lots | `5` / `3000` |
-| `producer.mode` | `once` (tout envoyer puis s'arrêter) ou `loop` (puis surveiller la source) | `once` |
-| `consumer.trigger-interval-ms` / `consumer.max-files-per-trigger` | Rythme du Consumer | `5000` / `50` |
-| `ml.service-url` | URL de l'API appelée par le Consumer | `http://127.0.0.1:8000` |
-| `ml.threshold` | Seuil de décision (contrat du modèle) | `0.5` |
+| `pipeline.incoming-dir` | Répertoire surveillé (dest/) | `data/incoming` |
+| `pipeline.output-dir` / `pipeline.aggregates-dir` | Résultats Parquet / agrégations CSV | `output/predictions` / `output/aggregates` |
+| `producer.batch-size` / `producer.interval-ms` | Images par lot / période entre le début de deux lots (débit = batch-size / interval) | `10` / `1000` |
+| `producer.recursive` / `producer.loop` | Parcourir les sous-dossiers / rejouer le dataset en boucle | `true` / `false` |
+| `producer.max-images` | Images publiées au maximum pendant le run (-1 = illimité) | `-1` |
+| `producer.shuffle` / `producer.shuffle-seed` | Ordre aléatoire reproductible | `true` / `42` |
+| `consumer.trigger-interval-ms` | Intervalle de déclenchement des micro-batches (objectif, pas une garantie) | `2000` |
+| `consumer.max-files-per-trigger` | Limite d'admission par micro-batch | `200` |
+| `consumer.inference-batch-size` / `consumer.onnx-threads` | Images par appel ONNX / threads ONNX par appel (0 = défaut) | `16` / `1` |
+| `consumer.aggregations`, `consumer.window-duration`, `consumer.watermark` | Agrégations en temps réel | `true`, `10 seconds`, `30 seconds` |
+| `consumer.checkpoint-dir` | Checkpoint du streaming (ne pas supprimer entre deux runs) | `checkpoint/consumer` |
+| `pipeline.model-path` / `pipeline.onnx-model-path` | Modèle Keras (service ML) / modèle ONNX (Consumer) | `models/classifier.keras` / `.onnx` |
+| `ml.threshold` / `ml.image-size` / `ml.min-image-side` | Seuil, taille d'entrée (écrits dans le .onnx), côté minimal | `0.5` / `150` / `100` |
 
-On peut surcharger une valeur sans modifier le fichier :
-`.\scripts\run-producer.ps1 producer.batch-size=10`.
+## 8. Le modèle : audit, évaluation, export, ré-entraînement
 
-## 8. Le modèle : audit, évaluation, ré-entraînement
+Le notebook `modules/ml-service/notebooks/training.ipynb` déroule toutes ces étapes (livrable « notebook
+d'entraînement »). En ligne de commande :
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 python modules\ml-service\train_model.py inspect     # contrat : entrée 150x150x3, sortie sigmoïde, 4,8 M paramètres
 python modules\ml-service\train_model.py evaluate    # évalue sur test\ -> artifacts\metrics.json + confusion_matrix.png
+python modules\ml-service\train_model.py export      # Keras -> models\classifier.onnx (+ artifacts\export_classifier.json)
+python modules\ml-service\train_model.py monitor     # lit output\ -> artifacts\streaming_report.json (--follow : en continu)
 ```
 
-**Contrat du modèle** (relevé dans le notebook, puis vérifié sur le fichier) :
-- Entrée : image RGB redimensionnée en 150×150 (bicubique), pixels divisés par 255.
-- Sortie : une probabilité sigmoïde = P(PNEUMONIA).
-- Classes : NORMAL = 0, PNEUMONIA = 1. La classe PNEUMONIA est prédite si la probabilité est **> 0,5**.
+**Contrat du modèle** (relevé dans le notebook d'origine, vérifié sur le fichier) : entrée RGB 150×150
+(bicubique), pixels / 255 ; sortie = P(PNEUMONIA) (sigmoïde) ; classes NORMAL = 0, PNEUMONIA = 1 ; PNEUMONIA si
+probabilité **> 0,5**.
 
-**Fuite de données dans le notebook d'origine** :
-- Le dossier `test/` (624 images) a servi de **validation** pendant l'entraînement : l'EarlyStopping et
-  `restore_best_weights` ont choisi le modèle sur ce jeu. Les métriques de test d'origine sont donc optimistes.
-- Le « test final » du notebook était le dossier `val/`, qui ne contient que 16 images.
+**Export ONNX.** Opset 17. Le fichier contient la version (nom + empreinte du .keras), le seuil, la taille et
+les classes. L'export compare ONNX et Keras sur 32 images de test ; au-delà de 1e-4, il est annulé. Pour une
+vérification complète sur les 624 images, voir la section 5 du notebook.
 
-Ré-entraînement corrigé (optionnel, il ne s'exécute jamais automatiquement) :
+**Fuite de données dans le notebook d'origine** : `test/` a servi de validation (EarlyStopping), et le « test
+final » était `val/` (16 images). `train_model.py train` ré-entraîne la même architecture avec une validation
+prise dans `train` + `val` ; `test/` n'est utilisé qu'à la fin. Le ré-entraînement n'est jamais automatique, et
+le modèle n'est jamais ré-entraîné sur le flux (les images diffusées viennent de `test/`).
 
-```powershell
-python modules\ml-service\train_model.py train --output models\classifier_retrained.keras
-```
+## 9. Lancement (3 terminaux, depuis la racine du projet)
 
-Ce ré-entraînement garde la même architecture et le même prétraitement. Il change seulement le protocole :
-- validation : 15 % stratifiés pris dans `train` + `val` ;
-- pondération des classes ;
-- `test/` utilisé une seule fois, à la fin.
-
-Pour utiliser le nouveau modèle, modifiez `pipeline.model-path` dans `config.properties`, puis relancez
-`evaluate` et l'API.
-
-## 9. Lancement (4 terminaux PowerShell, dans cet ordre, depuis la racine du projet)
+Prérequis : le modèle a été exporté une fois (`.\scripts\export-model.ps1`).
 
 | # | Commande | Ce qu'on doit voir |
 |---|---|---|
-| 1 | `.\scripts\run-ml-service.ps1` | `Modèle classifier-… chargé`, puis `Uvicorn running on http://127.0.0.1:8000` |
-| 2 | `.\scripts\run-consumer.ps1` | `Service ML prêt`, puis `En écoute sur …\data\incoming` |
-| 3 | `.\scripts\run-producer.ps1` | `Lot #1 : 5 image(s) -> 5 copiée(s)…` |
-| 4 | `.\scripts\run-dashboard.ps1` | Le navigateur s'ouvre sur http://localhost:8501 |
+| 1 | `.\scripts\run-consumer.ps1` | `Modèle ONNX chargé : version classifier-…`, puis `En écoute sur …\data\incoming` |
+| 2 | `.\scripts\run-dashboard.ps1` | http://localhost:8501 (onglets Flux en direct, Performances, Benchmarks, Modèle) |
+| 3 | `.\scripts\run-producer.ps1` | `Lot #1 : 10 image(s) -> 10 publiée(s)…` puis `Micro-batch 0 : … img/s` côté Consumer |
 
-L'API est documentée et testable à la main sur http://127.0.0.1:8000/docs (endpoint `/predict/file`).
-L'interface Spark est disponible sur http://localhost:4040.
+Variantes : `.\scripts\run-producer.ps1 producer.batch-size=20 producer.interval-ms=250` (80 img/s : au-delà de la capacité, la file d'attente grandit),
+`producer.loop=true producer.max-images=2000` (flux long), `--reset` (renvoyer des images déjà envoyées).
+Une seule image « en direct », avec le temps de chaque étape (Consumer lancé, Producer inutile) :
+`.\scripts\send-image.ps1 data\chest_xray\test\PNEUMONIA\person1_virus_6.jpeg` (environ 2 à 3 s de bout en bout).
+L'interface Spark est sur http://localhost:4040. Après la démonstration : `python modules\ml-service\train_model.py monitor`.
 
-Pour une nouvelle démonstration à partir de zéro :
-1. Arrêtez le Consumer et le Producer.
-2. Lancez `.\scripts\reset-pipeline.ps1`.
+**Contrôle sur les vraies données** : avec la configuration par défaut, le Producer diffuse les 624 images de
+`test/` une fois. Une fois tout traité, `monitor` affiche `streaming_evaluation.matrix` : elle doit être
+**identique** à la matrice de `train_model.py evaluate` (NORMAL [96, 138] / PNEUMONIA [10, 380] pour le modèle
+fourni). Si c'est le cas, le prétraitement Scala + ONNX donne les mêmes classes que Pillow + Keras sur toutes les
+radiographies.
 
-## 10. Format des résultats (`output/predictions/batch_000123/*.parquet`)
+**Repartir de zéro** : arrêter Consumer et Producer, puis `.\scripts\reset-pipeline.ps1`. Ce script vide
+`data/incoming`, `output/`, `checkpoint/` et `logs/`. Attention : supprimer le **checkpoint** fait retraiter tout
+ce qui est dans `data/incoming` ; vider `data/incoming` et `output/` sans le checkpoint est sans effet pour
+Spark (il se souvient des fichiers déjà vus). Les deux vont ensemble.
 
-| Colonne | Type | Sens |
-|---|---|---|
-| `batch_id` | long | Numéro du micro-batch Spark |
-| `file_name`, `file_path`, `file_size_bytes` | string, string, long | Fichier traité |
-| `received_at`, `processed_at` | timestamp | Arrivée dans le répertoire surveillé, fin du traitement |
-| `latency_ms`, `inference_ms` | long, double | Latence de bout en bout ; durée moyenne d'inférence par image |
-| `status` | string | `OK` ou `REJECTED` |
-| `error_code`, `error_message` | string | `UNSUPPORTED_EXTENSION`, `EMPTY_FILE`, `FILE_TOO_LARGE`, `NOT_AN_IMAGE`, `DECODE_ERROR`, `IMAGE_TOO_SMALL`… |
-| `predicted_label`, `pneumonia_probability`, `confidence`, `threshold` | string, double… | Prédiction |
-| `true_label`, `source_split` | string | Vérité terrain issue du nom de fichier (évaluation uniquement) |
-| `image_width`, `image_height`, `model_version` | int, int, string | Traçabilité |
+## 10. Format des résultats
 
-`logs/consumer-batches.csv` et `logs/producer-batches.csv` contiennent une ligne par lot.
+**`output/predictions`** (Parquet, une ligne par fichier reçu ; les horodatages sont en UTC) :
+
+| Colonne | Sens |
+|---|---|
+| `batch_id` | Numéro du micro-batch Spark |
+| `file_name`, `file_path`, `file_size_bytes` | Fichier traité (`file_name` = identifiant stable) |
+| `received_at`, `processing_started_at`, `processed_at` | Arrivée (date du fichier), début et fin du traitement (avant l'écriture) |
+| `latency_ms` | `processed_at - received_at` (approximation ; la latence exacte est calculée avec le manifeste) |
+| `preprocess_ms`, `inference_ms` | Décodage + redimensionnement de l'image ; inférence ONNX par image |
+| `status`, `error_code`, `error_message` | `OK`, `REJECTED` (`UNSUPPORTED_EXTENSION`, `EMPTY_FILE`, `FILE_TOO_LARGE`, `NOT_AN_IMAGE`, `DECODE_ERROR`, `UNSUPPORTED_FORMAT`, `UNSUPPORTED_COLOR_SPACE`, `IMAGE_TOO_SMALL`) ou `FAILED` (`INFERENCE_ERROR`) |
+| `predicted_label`, `pneumonia_probability`, `confidence`, `threshold` | Prédiction |
+| `true_label`, `source_split` | Vérité terrain issue du nom de fichier (évaluation uniquement) |
+| `image_width`, `image_height`, `model_version` | Traçabilité |
+
+Lire ces résultats : avec Spark, `spark.read.parquet("output/predictions")` ; en Python, `results_reader.load_predictions`
+(qui, comme Spark, ne lit que les fichiers listés dans `_spark_metadata`).
+
+**`output/aggregates/window_counts.csv`** : images par fenêtre de 10 s et par catégorie ; **`stats_by_label.csv`** :
+vérité × catégorie prédite, confiance et durées moyennes.
+
+**`logs/consumer-batches.csv`** : une ligne par micro-batch — fichiers, OK/REJECTED/FAILED, `trigger_start_ms`,
+`committed_at_ms`, durées internes de Spark (`trigger_execution_ms`, `add_batch_ms`, `latest_offset_ms`…), débit.
+**`logs/producer-batches.csv`** : une ligne par lot (heure prévue, début, fin, retard). **`logs/producer-manifest.csv`** :
+une ligne par image publiée, avec l'heure exacte de publication.
 
 ## 11. Garanties de traitement et limites
 
-- **Pas de retraitement après redémarrage.** Le checkpoint mémorise les fichiers déjà vus et les micro-batches
-  validés.
-- **Pas de doublon en sortie.** Un micro-batch interrompu est rejoué avec le **même identifiant** et réécrit
-  son dossier `batch_<id>`. Streamlit ne lit que les dossiers complets (présence de `_SUCCESS`).
-- **Ce n'est pas de l'« exactly-once » de bout en bout.** Lors d'un rejeu, l'API est rappelée pour les mêmes
-  images : les appels au modèle sont *at-least-once*. C'est sans conséquence, car une prédiction n'a pas d'effet
-  de bord et le modèle est déterministe.
-- **Service ML indisponible.** Le Consumer réessaie 4 fois, avec un délai croissant. Si l'API ne répond
-  toujours pas, la requête de streaming s'arrête avec un message clair. Au redémarrage, le micro-batch non
-  validé est rejoué : aucune image n'est perdue.
-- **Fichiers modifiés.** Un fichier réécrit sous le même nom n'est pas retraité : la source de fichiers Spark
-  se base sur le chemin. C'est pourquoi le Producer ne réécrit jamais un fichier existant.
-- **Limites du modèle.** Sur le test, le notebook d'origine annonce un rappel NORMAL de 41 % : le modèle
-  classe beaucoup de radios normales en PNEUMONIA (données déséquilibrées, pas de pondération des classes).
-  Une image hors distribution (photo, bruit) obtient aussi un score, souvent élevé : le modèle ne sait pas
-  dire « ce n'est pas une radio ».
+- **Chaque nouveau fichier est traité une fois en fonctionnement normal.** La source fichier mémorise les fichiers
+  vus dans le checkpoint ; au redémarrage, seuls les nouveaux fichiers sont traités.
+- **Pas de doublon en sortie.** Le puits Parquet n'enregistre les fichiers d'un micro-batch dans
+  `_spark_metadata` qu'une fois le micro-batch validé ; un micro-batch interrompu est rejoué avec le même numéro,
+  et ses fichiers orphelins sont ignorés par tous les lecteurs (Spark, Streamlit, benchmark).
+- **Inférence au-moins-une-fois.** Lors d'un rejeu, les images du micro-batch sont prédites de nouveau. Sans
+  conséquence : le modèle est déterministe et sans effet de bord. Le benchmark compte les doublons éventuels.
+- **Aucune image perdue en silence.** Chaque fichier produit une ligne `OK`, `REJECTED` ou `FAILED`. Une erreur
+  du modèle sur une image ne fait pas échouer les autres (réessai image par image).
+- **Modèle absent ou export invalide.** Au démarrage, le Consumer attend le .onnx (`consumer.model-wait-seconds`).
+  Pendant le streaming, un export illisible est ignoré et l'ancien modèle continue.
+- **Fichiers modifiés.** Un fichier réécrit sous le même nom n'est pas retraité (la source se base sur le chemin) :
+  le Producer ne réécrit jamais un fichier existant, et le mode boucle utilise des noms uniques.
+- **Renommage atomique.** Garanti dans un même dossier local (NTFS, APFS, ext4). Sur un partage réseau qui ne le
+  permet pas, le Producer le signale (`atomic=false` dans le manifeste).
+- **Limites du modèle.** Rappel NORMAL de 41 % sur `test/` : beaucoup de radios normales sont classées PNEUMONIA.
+  Une image hors distribution obtient aussi un score : le modèle ne sait pas dire « ce n'est pas une radio ».
 
-## 12. Tests
+## 12. Benchmarks : trouver le débit temps réel (FPS)
 
 ```powershell
-sbt test                                              # Scala : unitaires + intégration Spark (faux service ML)
-.\.venv\Scripts\python.exe -m pytest modules\ml-service\tests modules\dashboard\tests
+# arrêter d'abord Consumer et Producer (le benchmark lance les siens, avec des dossiers séparés)
+.\scripts\benchmark.ps1 --quick                # vérification rapide : 1 répétition, 100 images max (~10-15 min)
+.\scripts\benchmark.ps1 --model-only           # modèle seul, sans Spark (~1 min)
+.\scripts\benchmark.ps1 --phase P1 --model     # une phase + modèle seul
+.\scripts\benchmark.ps1                        # plan complet : 22 expériences x 3 répétitions (~45 min à 1 h 30 selon la machine)
+.\scripts\benchmark.ps1 --rebuild-launcher     # après une modification du code Scala
+```
+
+Le premier lancement exécute une fois `sbt benchmark/run`, qui écrit `target/benchmark/java-launch.args` : le
+benchmark lance ensuite directement le Consumer et le Producer avec `java @…` (quelques secondes au lieu de ~30 s
+avec sbt). Résultats : `benchmark/results/<session>/summary.md` et l'onglet **Benchmarks** de Streamlit.
+
+**Le plan** (`modules/benchmark/plan.csv`, modifiable : chaque colonne contenant un point est une clé de
+`config.properties`) :
+
+| Phase | Ce qui varie (le reste est fixe) | Question |
+|---|---|---|
+| P1 | Producer : batch-size et interval (1 → 40 img/s, ~40 s de mesure chacun), plus une rafale | Quel débit d'arrivée le pipeline suit-il en temps réel ? Quelle est sa capacité maximale ? |
+| P2 | Consumer : `trigger-interval-ms` (500 → 5000 ms) à 15 img/s | Coût de l'attente du déclenchement vs surcoût des petits micro-batches |
+| P3 | Consumer : `max-files-per-trigger` (50 → 600), en rafale | Effet de la limite d'admission |
+| P4 | Consumer : `onnx-threads` et `inference-batch-size`, en rafale | Réglage de l'inférence |
+
+Ajustez les débits de P2 et P3 après P1 : ils doivent encadrer le débit maximal mesuré sur votre machine.
+
+**Déroulement d'un run** : Consumer démarré sur des dossiers vierges → attente qu'il soit prêt (le démarrage de
+Spark et le chargement du modèle ne sont **pas** chronométrés) → 10 images de chauffe, exclues → le Producer
+publie N images (graine fixe : mêmes images, même ordre à chaque répétition) → attente que toutes soient traitées
+(ou délai dépassé) → arrêt et calcul des métriques. Chaque expérience est répétée 3 fois : on lit la moyenne et
+l'écart-type, jamais un run isolé.
+
+**Les métriques** (`modules/benchmark/analysis.py`) :
+
+| Métrique | Définition |
+|---|---|
+| `target_rate` / `achieved_rate` | Débit d'arrivée demandé (batch-size / interval) / obtenu (images publiées / durée de publication) |
+| `e2e_fps` | **Débit de bout en bout** : images terminées / (dernier commit − première publication), horloge murale |
+| `latency_p50/p95/mean/max_ms` | T5 − T1 : publication → micro-batch écrit et validé |
+| `wait_p50_ms` / `process_p50_ms` | T2 − T1 (attente du déclenchement) / T5 − T2 (traitement) |
+| `max_backlog` | Nombre maximal d'images publiées mais pas encore terminées |
+| `avg_files_per_batch`, `avg_batch_ms` | Taille réelle des micro-batches (≠ batch-size du Producer) et leur durée |
+| `avg_preprocess_ms`, `avg_inference_ms` | Coût par image dans les tâches Spark |
+| `utilization` | Part du temps où Spark exécute un micro-batch. Un Consumer qui suit le débit attend entre deux déclenchements ; à ~100 %, il enchaîne les micro-batches sans pause : il est saturé |
+| `keeps_up` | Oui si `utilization` < 95 %, que la latence médiane du dernier quart des images reste ≤ 1,5 × celle du premier quart + 1 s, et qu'aucune image ne manque. Non défini pour une rafale (test de capacité) |
+| Modèle seul (`model_bench.csv`) | Prétraitement et inférence ONNX par image, sans Spark ni fichiers : le plafond théorique |
+
+**Lire les résultats** :
+- Le **débit temps réel** est le plus grand débit d'arrivée de P1 pour lequel `keeps_up` est vrai sur toutes les
+  répétitions. Au-delà, Spark est saturé (`utilization` ≈ 100 %), la file d'attente grandit et la latence augmente
+  tout au long du run (exemple mesuré pendant le développement : 36 img/s publiées, 15 img/s traitées,
+  utilisation 99,9 % → ne suit pas ; 8 img/s → suit, utilisation 92 %).
+- La **capacité maximale** est l'`e2e_fps` de la rafale (P1-G). Le débit temps réel lui est inférieur : il faut
+  de la marge pour absorber les variations.
+- Le **modèle seul** donne le plafond par cœur. Exemple mesuré pendant le développement (machine à 2 cœurs, modèle
+  de même architecture) : le prétraitement d'une radiographie (~1500 px) coûte ~25 ms et l'inférence ~4 ms ;
+  le décodage/redimensionnement limite donc le débit bien avant le modèle. Mesurez sur votre machine.
+- Taille des lots ≠ taille des micro-batches : Spark prend, à chaque déclenchement, tout ce qui est arrivé (dans
+  la limite de `max-files-per-trigger`). Un déclenchement long donne de gros micro-batches (moins de surcoût,
+  mais plus d'attente) : c'est le compromis débit/latence que montre P2.
+
+## 13. Tests
+
+```powershell
+sbt test                                                     # Scala : 38 tests
+.\.venv\Scripts\python.exe -m pytest modules\ml-service\tests modules\dashboard\tests modules\benchmark\tests
 ```
 
 | Cas | Où c'est testé |
 |---|---|
-| Compilation sbt | `sbt compile` |
-| Copie par lots, copie atomique, pas de renvoi, limite, ordre reproductible | `producer/src/test/.../ProducerSpec.scala` |
-| Détection des nouveaux fichiers, plusieurs micro-batches, images valides, fichiers corrompus et non-images, redémarrage, checkpoint, absence de doublon, répertoire vide | `consumer/src/test/.../StreamingJobIntegrationSpec.scala` |
-| Validation (signatures JPEG/PNG), lecture et écriture JSON du client HTTP, service injoignable | `ConsumerUnitSpec.scala` |
-| Prétraitement identique au notebook, codes d'erreur, règle du seuil, lecture de config Windows | `ml-service/tests/test_preprocessing_and_settings.py` |
-| API avec le vrai modèle : health, lot mixte OK/REJECTED, cohérence avec un appel direct, 413/422, upload | `ml-service/tests/test_api.py` |
-| Lecture des résultats (dossiers incomplets ignorés, doublons, CSV partiel), Streamlit avec et sans données | `dashboard/tests/test_dashboard.py` |
-| Bout en bout sur vraies radiographies (prédictions sur les deux classes) | Manuel : section 9, puis vérification dans Streamlit |
+| Découverte (`sc.binaryFiles`, récursive ou non), copie Hadoop atomique sans .tmp ni .crc, échec de copie, lots 2+2+1, manifeste, max-images, graine, mode boucle, cadence fixe | `producer/.../ProducerSpec.scala` |
+| Prétraitement Scala identique à Pillow pixel par pixel | `consumer/.../PreprocessingParitySpec.scala` |
+| Codes de rejet, image en échec d'inférence (`FAILED`) sans perte des autres, sortie NaN, ONNX (métadonnées, lot, contrat, rechargement, export corrompu), agrégats | `ConsumerUnitSpec.scala` |
+| Vraie requête de streaming : répertoire vide, images valides/invalides, plusieurs micro-batches, numéros de batch, métriques du listener, redémarrage sans doublon, nouveau fichier après redémarrage, fenêtres + watermark, tableau par classe, modèle introuvable | `StreamingJobIntegrationSpec.scala` |
+| Export Keras → ONNX, prétraitement Python, configuration | `ml-service/tests/` |
+| Lecture du puits Parquet (`_spark_metadata`, compaction, fichiers orphelins ignorés, doublons), latence de bout en bout, Streamlit avec et sans données | `dashboard/tests/test_dashboard.py` |
+| Calcul des métriques de benchmark (latences exactes, suivi du débit, images manquantes, doublons, rafale, synthèse) | `benchmark/tests/test_analysis.py` |
+| Vrai modèle sur vraies radiographies | `ml-service/tests/test_real_dataset.py` (ignoré sans dataset ni modèle) |
 
-## 13. Dépannage
+## 14. Dépannage
 
 | Symptôme | Cause | Solution |
 |---|---|---|
-| `IllegalAccessError … sun.nio.ch.DirectBuffer` | Spark sous Java 17 sans `--add-opens` | Lancez via `sbt "consumer/run"` (les options sont dans `project/BuildSettings.scala`, avec `fork := true`) |
-| `HADOOP_HOME and hadoop.home.dir are unset` / `UnsatisfiedLinkError NativeIO$Windows` | winutils absent | Section 5 |
-| `Fichier de configuration introuvable` | Commande lancée hors de la racine | Lancez depuis la racine du projet, ou utilisez `--config` / `PIPELINE_CONFIG` |
+| `IllegalAccessError … sun.nio.ch.DirectBuffer` | Spark sous Java 17 sans `--add-opens` | Lancez via sbt ou les scripts (options dans `project/BuildSettings.scala`) |
+| `HADOOP_HOME and hadoop.home.dir are unset` | winutils absent (Windows) | Section 5 |
 | `le chemin 'C:Users…' semble avoir perdu ses antislashs` | `\` simple dans `config.properties` | Écrivez `C:/Users/...` |
-| Consumer : `Service ML pas encore prêt` en boucle | API non démarrée, mauvais port, ou modèle introuvable | `run-ml-service.ps1`, puis ouvrez http://127.0.0.1:8000/health (la cause s'affiche en 503) |
-| `Could not install TensorFlow` | Python 3.13+ | Utilisez Python 3.12 (`py -3.12`) |
-| Le Producer n'envoie rien | Images déjà envoyées lors d'un run précédent | `.\scripts\run-producer.ps1 --reset` |
-| Aucune nouvelle prédiction après reset du Producer | Le checkpoint du Consumer a déjà vu ces fichiers | `.\scripts\reset-pipeline.ps1` (remet à zéro **les deux** côtés) |
-| Streamlit : « Aucun résultat » | Le Consumer n'a encore rien écrit | Vérifiez les terminaux 2 et 3, et le dossier `output\predictions` |
+| `Modèle ONNX introuvable` | Le modèle n'a pas été exporté | `.\scripts\export-model.ps1` |
+| `UnsatisfiedLinkError … onnxruntime` | Visual C++ Redistributable x64 manquant (Windows) | Installez-le, puis relancez |
+| `Create a new server? y/n`, ou Consumer et Producer impossibles à lancer ensemble | Deux sbt ouverts sur le même projet (ex. `sbt consumer/run` + `sbt producer/run`) : le premier verrouille le projet | Utilisez `run-consumer` et `run-producer` : sbt ne sert qu'à compiler, chaque application tourne dans son propre processus Java |
+| Le Producer n'envoie rien | Images déjà envoyées lors d'un run précédent | `--reset`, ou `producer.loop=true` |
+| Aucune nouvelle prédiction après un reset du Producer | Le checkpoint du Consumer a déjà vu ces fichiers | `.\scripts\reset-pipeline.ps1` |
+| Benchmark : `sbt introuvable` ou launcher obsolète | `target/benchmark/java-launch.args` à (re)créer | `.\scripts\benchmark.ps1 --rebuild-launcher` |
+| Benchmark : run en `ÉCHEC` | Voir `benchmark/runs/<session>/<run>/consumer.log` et `producer.log` | Le run est noté, la session continue |
+| Latence qui grimpe pendant un run | Débit d'arrivée > capacité du Consumer | Normal au-delà du débit temps réel : c'est ce que mesure P1 |
+| Windows : Producer lent (`copy_ms` élevé dans `logs/producer-batches.csv`) | `hadoop.dll` introuvable : Hadoop lance `winutils` pour chaque fichier copié | Vérifiez que `%HADOOP_HOME%\bin` (avec `hadoop.dll`) est dans le `PATH`, puis rouvrez le terminal |
 
-## 14. Résultats mesurés
+## 15. Résultats mesurés
 
 | Mesure | Valeur | Source |
 |---|---|---|
-| Métriques d'origine sur `test/` (624 images) | exactitude 76,3 % ; rappel PNEUMONIA 97,4 % ; rappel NORMAL 41,0 % | `artifacts/metrics_kaggle_original.json` (fourni, non recalculé). Probablement optimiste : `test/` a servi à l'EarlyStopping. |
-| Métriques recalculées localement, modèle fourni (`classifier-8afe52285ca0`), 624 images de `test/`, seuil 0,5 | exactitude **76,3 %**, ROC AUC **0,902**, rappel PNEUMONIA **97,4 %**, rappel NORMAL **41,0 %** ; matrice NORMAL [96, 138] / PNEUMONIA [10, 380] | `artifacts/metrics.json`, `artifacts/confusion_matrix.png` (mesuré le 2026-10-17, macOS, TF 2.21). Identique au notebook : cela confirme que le prétraitement est le même. |
-| Modèle ré-entraîné avec un protocole corrigé (`classifier_retrained.keras`, arrêt à l'epoch 6, meilleur `val_loss` à l'epoch 3) | validation interne 97,3 % ; **test : exactitude 74,7 %, ROC AUC 0,924, rappel PNEUMONIA 99,2 %, rappel NORMAL 33,8 %** | `artifacts/metrics_classifier_retrained.json`. Il n'est **pas** déployé : il est moins bon au seuil 0,5. L'écart entre validation (97 %) et test (75 %) montre que `test/` ne suit pas la même distribution que `train/`. C'est une limite connue de ce dataset, que la fuite de données du notebook masquait en partie. |
-| Effet du seuil (analyse seulement, mesuré sur test) | seuil 0,9 : exactitude 81,9 %, rappel PNEUMONIA 90,3 %, rappel NORMAL 67,9 % | `threshold_analysis` dans `artifacts/metrics.json`. Ne pas choisir le seuil sur le test. |
-| Justesse sur le flux | Calculée en direct dans Streamlit sur les images reçues | `output/predictions` |
+| Modèle fourni (`classifier-8afe52285ca0`), 624 images de `test/`, seuil 0,5 | exactitude **76,3 %**, ROC AUC **0,902**, rappel PNEUMONIA **97,4 %**, rappel NORMAL **41,0 %** ; matrice NORMAL [96, 138] / PNEUMONIA [10, 380] | `artifacts/metrics.json` (2026-10-17, macOS, TF 2.21). Identique au notebook d'origine. |
+| Modèle ré-entraîné (`classifier_retrained.keras`) | test : exactitude 74,7 %, ROC AUC 0,924, rappel PNEUMONIA 99,2 %, rappel NORMAL 33,8 % | `artifacts/metrics_classifier_retrained.json`. Non déployé. |
+| Justesse sur le flux | Calculée en direct dans Streamlit et par `train_model.py monitor` | `output/predictions` |
+| Débit temps réel (P1, trigger 2 s, 200 fichiers max) | **25 img/s** suivis sur 3/3 répétitions (Spark occupé 91 %, latence p95 3,5 s) ; 30 img/s : 1/3 ; 40 img/s : 0/3 | `benchmark/results/20261215-093600/summary.md` (Windows 11, Intel Core Ultra 7 258V, 8 cœurs) |
+| Capacité maximale (rafale de 600 images) | **77 img/s** (P1-R), 82 img/s avec 2 threads ONNX (P4) | idem |
+| Démonstration : 10 img/s | 9,6 img/s traitées, latence p50 2,2 s / p95 3,2 s, Spark occupé 61 % | idem (P1-C) |
 
-La documentation de révision pour l'oral se trouve dans [docs/FICHE-ORAL.md](docs/FICHE-ORAL.md).
+La documentation de révision pour l'oral se trouve dans [docs/FICHE-ORAL.md](docs/FICHE-ORAL.md) ; le bilan du refactoring
+(problèmes corrigés, vérifications faites, risques restants) dans [docs/RAPPORT-REFACTORING.md](docs/RAPPORT-REFACTORING.md).

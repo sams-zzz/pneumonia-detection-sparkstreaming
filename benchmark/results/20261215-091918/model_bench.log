@@ -1,0 +1,23 @@
+09:34:49 [model-bench] INFO  200 image(s) de C:\Users\tamaz\Documents\ESGI\T3\SparkStreaming\pneumonia-detection-sparkstreaming\data\chest_xray\test, modèle C:\Users\tamaz\Documents\ESGI\T3\SparkStreaming\pneumonia-detection-sparkstreaming\models\classifier.onnx
+09:34:57 [model-bench] INFO  Prétraitement : 40,97 ms/image (24,4 img/s sur 1 cœur)
+09:35:00 [model-bench] INFO  ONNX threads=1      lot=1   : 4,98 ms/image, 200,7 img/s
+09:35:03 [model-bench] INFO  ONNX threads=1      lot=4   : 4,56 ms/image, 219,3 img/s
+09:35:06 [model-bench] INFO  ONNX threads=1      lot=8   : 4,64 ms/image, 215,6 img/s
+09:35:09 [model-bench] INFO  ONNX threads=1      lot=16  : 4,99 ms/image, 200,2 img/s
+09:35:12 [model-bench] INFO  ONNX threads=1      lot=32  : 4,56 ms/image, 219,4 img/s
+09:35:14 [model-bench] INFO  ONNX threads=2      lot=1   : 2,69 ms/image, 371,1 img/s
+09:35:15 [model-bench] INFO  ONNX threads=2      lot=4   : 2,27 ms/image, 440,5 img/s
+09:35:17 [model-bench] INFO  ONNX threads=2      lot=8   : 2,23 ms/image, 449,1 img/s
+09:35:18 [model-bench] INFO  ONNX threads=2      lot=16  : 2,21 ms/image, 451,7 img/s
+09:35:20 [model-bench] INFO  ONNX threads=2      lot=32  : 2,17 ms/image, 459,8 img/s
+09:35:21 [model-bench] INFO  ONNX threads=4      lot=1   : 1,57 ms/image, 638,9 img/s
+09:35:21 [model-bench] INFO  ONNX threads=4      lot=4   : 1,27 ms/image, 786,5 img/s
+09:35:22 [model-bench] INFO  ONNX threads=4      lot=8   : 1,24 ms/image, 808,0 img/s
+09:35:23 [model-bench] INFO  ONNX threads=4      lot=16  : 1,21 ms/image, 828,7 img/s
+09:35:24 [model-bench] INFO  ONNX threads=4      lot=32  : 1,22 ms/image, 820,4 img/s
+09:35:25 [model-bench] INFO  ONNX threads=défaut lot=1   : 1,57 ms/image, 635,6 img/s
+09:35:26 [model-bench] INFO  ONNX threads=défaut lot=4   : 1,27 ms/image, 787,6 img/s
+09:35:26 [model-bench] INFO  ONNX threads=défaut lot=8   : 1,33 ms/image, 754,0 img/s
+09:35:27 [model-bench] INFO  ONNX threads=défaut lot=16  : 1,22 ms/image, 816,4 img/s
+09:35:28 [model-bench] INFO  ONNX threads=défaut lot=32  : 1,23 ms/image, 816,2 img/s
+09:35:28 [model-bench] INFO  Résultats : C:\Users\tamaz\Documents\ESGI\T3\SparkStreaming\pneumonia-detection-sparkstreaming\benchmark\results\20261215-091918\model_bench.csv

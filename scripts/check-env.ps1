@@ -1,3 +1,8 @@
+# =====================================================================================================
+# FICHIER : scripts/check-env.ps1
+# RÔLE    : vérifie que tout est installé (Java 17, sbt, Hadoop winutils, .venv, modèles, dataset) et
+#           affiche [OK] ou [KO] avec la solution pour chaque point.
+# =====================================================================================================
 # Vérifie les prérequis Windows avant de lancer le pipeline.
 # Usage : .\scripts\check-env.ps1
 $Root = Split-Path -Parent $PSScriptRoot
@@ -19,7 +24,8 @@ if ($hadoop) {
     Check "hadoop.dll présent" (Test-Path (Join-Path $hadoop "bin\hadoop.dll")) "Copiez hadoop.dll dans $hadoop\bin"
 }
 Check ".venv Python présent" (Test-Path ".venv\Scripts\python.exe") "Lancez .\scripts\setup-python.ps1"
-Check "Modèle models\classifier.keras" (Test-Path "models\classifier.keras") "Copiez le modèle exporté dans models\classifier.keras"
+Check "Modèle Keras models\classifier.keras" (Test-Path "models\classifier.keras") "Copiez le modèle Keras dans models\classifier.keras (ou entraînez-le : train_model.py train)"
+Check "Modèle ONNX models\classifier.onnx (chargé par le Consumer)" (Test-Path "models\classifier.onnx") "Exportez-le : .\scripts\export-model.ps1"
 
 # Chemin du dataset tel que configuré
 $line = Select-String -Path config.properties -Pattern '^producer\.source-dir=(.*)$' | Select-Object -First 1

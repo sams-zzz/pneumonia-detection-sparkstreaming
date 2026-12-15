@@ -1,3 +1,10 @@
+// =====================================================================================================
+// FICHIER : WindowsSupport.scala (module common)
+// RÔLE    : vérifier au démarrage, sous Windows, que winutils.exe (Hadoop) est installé, pour afficher une
+//           erreur claire au lieu de l'erreur obscure que Spark donnerait plus tard.
+// UTILISÉ PAR : le Producer et le Consumer, tout au début de leur fonction main.
+// =====================================================================================================
+
 package common
 
 import java.nio.file.{Files, Paths}

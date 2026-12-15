@@ -1,3 +1,8 @@
+# =====================================================================================================
+# FICHIER : modules/ml-service/tests/test_preprocessing_and_settings.py
+# RÔLE    : tests pytest du prétraitement Python (forme, valeurs, identique au notebook, codes de rejet,
+#           règle du seuil) et de la lecture de config.properties (chemins Windows, chemins relatifs).
+# =====================================================================================================
 import io
 
 import numpy as np
@@ -37,6 +42,7 @@ def test_identical_to_notebook_code(png_bytes):
     (make_image("JPEG")[:400], "DECODE_ERROR"),           # JPEG tronqué
     (make_image("JPEG", size=(60, 60)), "IMAGE_TOO_SMALL"),
     (make_image("BMP", mode="RGB"), "UNSUPPORTED_FORMAT"),
+    (make_image("JPEG", mode="CMYK"), "UNSUPPORTED_COLOR_SPACE"),
 ])
 def test_invalid_images_have_explicit_codes(data, code):
     with pytest.raises(InvalidImageError) as exc:
@@ -60,7 +66,8 @@ def test_settings_resolve_relative_paths_from_config_dir(tmp_path):
     cfg.write_text("pipeline.model-path=models/m.keras\nml.threshold=0.5\n", encoding="utf-8")
     s = load_settings(cfg)
     assert s.model_path == (tmp_path / "models/m.keras").resolve()
-    assert s.port == 8000 and s.image_size == 150
+    assert s.onnx_model_path == (tmp_path / "models/classifier.onnx").resolve()
+    assert s.image_size == 150 and s.min_image_side == 100
 
 
 def test_settings_reject_broken_windows_path(tmp_path):

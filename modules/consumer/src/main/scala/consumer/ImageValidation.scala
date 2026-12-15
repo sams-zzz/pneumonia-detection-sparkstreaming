@@ -1,12 +1,19 @@
+// =====================================================================================================
+// FICHIER : ImageValidation.scala (module consumer)
+// RÔLE    : premier contrôle d'un fichier reçu, sans le décoder : bonne extension, pas vide, pas trop gros,
+//           et vraie signature JPEG ou PNG dans les premiers octets. Sinon : REJECTED avec un code clair.
+// UTILISÉ PAR : BatchInference.processPartition.
+// =====================================================================================================
+
 package consumer
 
 import common.FileUtils
 
-/** Validation locale et peu coûteuse, faite par Spark AVANT d'appeler le modèle.
+/** Validation rapide, faite AVANT de décoder l'image (extension, taille, signature binaire).
   *
-  * Elle évite d'envoyer au service des fichiers manifestement inutilisables, et chaque rejet reçoit un code
-  * explicite qui apparaît dans les résultats et dans Streamlit. Le décodage complet de l'image (fichier
-  * tronqué, image trop petite…) est vérifié ensuite par le service ML, qui fait de toute façon ce décodage.
+  * Elle écarte tout de suite les fichiers manifestement inutilisables, et chaque rejet reçoit un code
+  * explicite qui apparaît dans les résultats et dans Streamlit. Le décodage complet (fichier tronqué, image
+  * trop petite, espace couleur inattendu…) est vérifié ensuite par ImagePreprocessing.decode.
   */
 object ImageValidation {
 
@@ -15,7 +22,7 @@ object ImageValidation {
   private val JpegMagic = Array[Byte](0xFF.toByte, 0xD8.toByte, 0xFF.toByte)
   private val PngMagic  = Array[Byte](0x89.toByte, 'P'.toByte, 'N'.toByte, 'G'.toByte, 0x0D, 0x0A, 0x1A, 0x0A)
 
-  /** Right(format) si le fichier peut être envoyé au modèle, Left(rejet) sinon. */
+  /** Right(format) si le fichier peut être décodé, Left(rejet) sinon. */
   def validate(fileName: String, content: Array[Byte], settings: ValidationSettings): Either[Rejection, String] = {
     val ext = FileUtils.extensionOf(fileName)
     if (!settings.extensions.contains(ext))

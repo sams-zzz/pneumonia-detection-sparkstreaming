@@ -1,0 +1,12 @@
+phase,experiment,description,consumer.inference-batch-size,consumer.max-files-per-trigger,consumer.onnx-threads,consumer.trigger-interval-ms,producer.batch-size,producer.interval-ms,runs,target_rate,achieved_rate_mean,achieved_rate_std,e2e_fps_mean,e2e_fps_std,latency_p50_ms_mean,latency_p50_ms_std,latency_p95_ms_mean,latency_p95_ms_std,avg_batch_ms_mean,avg_batch_ms_std,avg_files_per_batch_mean,avg_files_per_batch_std,max_backlog_mean,max_backlog_std,utilization_mean,utilization_std,keeps_up,incidents
+X,R10t1,10 img/s trigger 1000 M50,16,50,1,1000,5,500,1,10.0,10.05,,9.52,,1845.5,,2637.1,,1189.8,,11.54,,30.0,,1.0,,0/1,0
+X,R10,10 img/s trigger 2000,16,200,1,2000,5,500,1,10.0,10.01,,9.44,,2414.5,,3272.6,,1306.1,,18.75,,40.0,,0.67,,1/1,0
+X,R20,20 img/s trigger 2000,16,200,1,2000,10,500,1,20.0,20.01,,19.23,,2713.5,,4138.5,,1872.9,,40.0,,100.0,,0.95,,1/1,0
+X,R30,30 img/s trigger 2000,16,200,1,2000,15,500,1,30.0,29.9,,22.51,,4100.0,,8649.1,,3071.6,,69.23,,195.0,,1.0,,0/1,0
+X,R40,40 img/s trigger 2000,16,200,1,2000,20,500,1,40.0,39.9,,19.68,,25010.5,,33240.1,,7415.4,,150.0,,880.0,,1.0,,0/1,0
+X,R60,60 img/s trigger 2000,16,200,1,2000,30,500,1,60.0,60.19,,20.58,,41507.0,,59136.2,,8678.1,,180.0,,1540.0,,1.0,,0/1,0
+X,R40t5,40 img/s trigger 5000,16,500,1,5000,20,500,1,40.0,39.76,,24.3,,22327.5,,28931.7,,11866.8,,300.0,,880.0,,1.0,,0/1,0
+Y,M50,rafale M50,16,50,1,1000,600,0,1,,203.87,,13.03,,24946.5,,43344.1,,3513.8,,46.15,,600.0,,1.0,,,0
+Y,M100,rafale M100,16,100,1,1000,600,0,1,,675.68,,37.61,,9063.0,,15160.1,,2558.2,,100.0,,600.0,,1.0,,,0
+Y,M200,rafale M200,16,200,1,1000,600,0,1,,716.85,,48.64,,6706.0,,10348.0,,3026.0,,150.0,,600.0,,1.0,,,0
+Y,M600,rafale M600,16,600,1,1000,600,0,1,,723.76,,59.69,,9224.5,,9603.0,,4826.5,,300.0,,600.0,,1.0,,,0

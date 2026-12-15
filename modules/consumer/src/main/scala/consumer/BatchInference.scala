@@ -1,71 +1,125 @@
+// =====================================================================================================
+// FICHIER : BatchInference.scala (module consumer)
+// RÔLE    : le travail fait par chaque tâche Spark sur son groupe de fichiers (une partition) :
+//           valider -> décoder + préparer l'image -> prédire avec ONNX par paquets -> fabriquer une ligne
+//           PredictionRecord par fichier (OK, REJECTED ou FAILED).
+// UTILISÉ PAR : StreamingJob.predictions (dans mapPartitions).
+// =====================================================================================================
+
 package consumer
 
 import common.ImageNaming
-import consumer.InferenceClient.{ImagePayload, PredictResponse}
-import consumer.PredictionRecord.{StatusOk, StatusRejected}
+import consumer.PredictionRecord.{StatusFailed, StatusOk, StatusRejected}
 import org.apache.hadoop.fs.{Path => HadoopPath}
+import org.apache.spark.TaskContext
 
 import java.sql.Timestamp
+import scala.util.control.NonFatal
 
-/** Logique exécutée sur les executors Spark pour une partition de fichiers :
-  * validation locale -> appel du modèle par lots -> une ligne de résultat par fichier.
+/** Logique exécutée par les tâches Spark (executors) pour une partition de fichiers d'un micro-batch :
+  * validation -> décodage + prétraitement (Scala) -> prédiction ONNX par groupes -> une ligne par fichier.
   *
-  * Tous les fichiers produisent une ligne : soit OK avec la prédiction, soit REJECTED avec la raison.
-  * Aucune image ne disparaît silencieusement.
+  * Chaque fichier produit exactement une ligne : OK (prédiction), REJECTED (fichier inexploitable) ou
+  * FAILED (erreur du modèle sur cette image). Aucune image ne disparaît silencieusement.
+  *
+  * Les partitions d'un micro-batch sont traitées en parallèle (une tâche par cœur en local[*]) : il n'y a
+  * pas de goulot d'étranglement unique.
   */
 object BatchInference {
 
-  def processPartition(files: Iterator[IncomingFile], batchId: Long, ml: MlServiceSettings,
+  /** Une image prête pour le modèle, ou la raison de son rejet. */
+  private final case class Prepared(file: IncomingFile, name: String, preprocessMs: Double,
+                                    image: Either[ImageValidation.Rejection, (Int, Int, Array[Float])])
+
+  /** Numéro du micro-batch en cours : Spark le transmet aux tâches d'une requête de streaming
+    * (propriété locale "streaming.sql.batchId"). -1 hors streaming (tests unitaires). */
+  def currentBatchId(): Long =
+    Option(TaskContext.get()).flatMap(tc => Option(tc.getLocalProperty("streaming.sql.batchId")))
+      .flatMap(_.toLongOption).getOrElse(-1L)
+
+  def processPartition(files: Iterator[IncomingFile], inference: InferenceSettings,
                        validation: ValidationSettings): Iterator[PredictionRecord] = {
     if (!files.hasNext) Iterator.empty
     else {
-      val client = new InferenceClient(ml)
-      files.grouped(ml.requestBatchSize).flatMap(chunk => processChunk(chunk, batchId, client, validation))
+      // Une seule instance du modèle par JVM (voir OnnxModel.get), rechargée si le fichier a changé.
+      val model = OnnxModel.get(inference.modelPath, inference.onnxThreads)
+      val batchId = currentBatchId()
+      files.grouped(inference.batchSize).flatMap { chunk =>
+        processChunk(chunk, batchId, model.info, model.predict, validation, inference.minImageSide)
+      }
     }
   }
 
-  private[consumer] def processChunk(chunk: Seq[IncomingFile], batchId: Long, client: InferenceClient,
-                                     validation: ValidationSettings): Seq[PredictionRecord] = {
-    val checked = chunk.map { f =>
+  /** `predict` est passé en paramètre pour pouvoir tester cette logique sans fichier .onnx. */
+  private[consumer] def processChunk(chunk: Seq[IncomingFile], batchId: Long, info: ModelInfo,
+                                     predict: Seq[Array[Float]] => Array[Double],
+                                     validation: ValidationSettings, minImageSide: Int): Seq[PredictionRecord] = {
+    val startedAt = new Timestamp(System.currentTimeMillis())
+    val prepared = chunk.map { f =>
+      val t0 = System.nanoTime()
       val name = fileNameOf(f.path)
-      (f, name, ImageValidation.validate(name, f.content, validation))
+      val image = for {
+        _   <- ImageValidation.validate(name, f.content, validation)
+        img <- ImagePreprocessing.decodePlane(f.content, minImageSide).left.map(e => ImageValidation.Rejection(e.code, e.message))
+      } yield (img.width, img.height, ImagePreprocessing.tensor(img, info.imageSize))
+      Prepared(f, name, (System.nanoTime() - t0) / 1e6, image)
     }
-    val toSend = checked.collect { case (f, name, Right(_)) => (f, name) }
-    val ids: Map[String, String] = toSend.zipWithIndex.map { case ((f, _), i) => f.path -> i.toString }.toMap
+    val validIdx = prepared.indices.filter(i => prepared(i).image.isRight)
 
-    val started = System.nanoTime()
-    val response: Option[PredictResponse] =
-      if (toSend.isEmpty) None
-      else Some(client.predict(toSend.map { case (f, name) => ImagePayload(ids(f.path), name, f.content) }))
-    val perImageMs = if (toSend.isEmpty) None else Some((System.nanoTime() - started) / 1e6 / toSend.size)
+    val t0 = System.nanoTime()
+    val outcomes = predictSafely(validIdx.map(i => prepared(i).image.toOption.get._3), predict)
+    val perImageMs = if (validIdx.isEmpty) None else Some((System.nanoTime() - t0) / 1e6 / validIdx.size)
     val processedAt = new Timestamp(System.currentTimeMillis())
 
-    checked.map {
-      case (f, name, Left(rejection)) =>
-        baseRecord(f, name, batchId, processedAt).copy(
-          status = StatusRejected,
-          error_code = Some(rejection.code),
-          error_message = Some(rejection.message))
-
-      case (f, name, Right(_)) =>
-        val resp = response.get
-        val p = resp.predictions(ids(f.path))
-        val base = baseRecord(f, name, batchId, processedAt).copy(
-          inference_ms = perImageMs,
-          threshold = Some(resp.threshold),
-          model_version = Some(resp.modelVersion),
-          image_width = p.width,
-          image_height = p.height)
-        if (p.status == StatusOk)
-          base.copy(status = StatusOk, predicted_label = p.label, pneumonia_probability = p.probability,
-            confidence = p.confidence)
-        else
-          base.copy(status = StatusRejected, error_code = p.errorCode.orElse(Some("REJECTED_BY_MODEL")),
-            error_message = p.errorMessage)
+    val outcomeOf = validIdx.zip(outcomes).toMap
+    prepared.zipWithIndex.map { case (p, i) =>
+      val base = baseRecord(p.file, p.name, batchId, startedAt, processedAt).copy(preprocess_ms = Some(p.preprocessMs))
+      p.image match {
+        case Left(rejection) =>
+          base.copy(status = StatusRejected, error_code = Some(rejection.code), error_message = Some(rejection.message))
+        case Right((width, height, _)) =>
+          val withImage = base.copy(inference_ms = perImageMs, model_version = Some(info.version),
+            image_width = Some(width), image_height = Some(height))
+          outcomeOf(i) match {
+            case Left(error) =>
+              withImage.copy(status = StatusFailed, error_code = Some("INFERENCE_ERROR"), error_message = Some(error))
+            case Right(prob) =>
+              // Même règle que le notebook : PNEUMONIA si la probabilité est strictement supérieure au seuil.
+              val positive = prob > info.threshold
+              withImage.copy(
+                status = StatusOk,
+                predicted_label = Some(if (positive) info.classNames(1) else info.classNames(0)),
+                pneumonia_probability = Some(prob),
+                confidence = Some(if (positive) prob else 1.0 - prob),
+                threshold = Some(info.threshold))
+          }
+      }
     }
   }
 
-  private def baseRecord(f: IncomingFile, name: String, batchId: Long, processedAt: Timestamp): PredictionRecord = {
+  /** Prédit le groupe en un seul appel. Si l'appel échoue, chaque image est réessayée seule : une image qui
+    * fait échouer le modèle est marquée FAILED sans faire perdre les prédictions des autres. */
+  private def predictSafely(tensors: Seq[Array[Float]], predict: Seq[Array[Float]] => Array[Double]): Seq[Either[String, Double]] = {
+    def check(p: Double): Either[String, Double] =
+      if (p.isNaN || p < 0 || p > 1) Left(s"sortie du modèle invalide : $p") else Right(p)
+    if (tensors.isEmpty) Seq.empty
+    else
+      try {
+        val probs = predict(tensors)
+        require(probs.length == tensors.size, s"le modèle a renvoyé ${probs.length} résultats pour ${tensors.size} images")
+        probs.toSeq.map(check)
+      } catch {
+        case NonFatal(_) if tensors.size > 1 =>
+          tensors.map { t =>
+            try predict(Seq(t)).headOption.map(check).getOrElse(Left("aucun résultat"))
+            catch { case NonFatal(e) => Left(s"${e.getClass.getSimpleName}: ${e.getMessage}") }
+          }
+        case NonFatal(e) => Seq(Left(s"${e.getClass.getSimpleName}: ${e.getMessage}"))
+      }
+  }
+
+  private def baseRecord(f: IncomingFile, name: String, batchId: Long, startedAt: Timestamp,
+                         processedAt: Timestamp): PredictionRecord = {
     val origin = ImageNaming.decode(name)
     PredictionRecord(
       batch_id = batchId,
@@ -73,8 +127,10 @@ object BatchInference {
       file_path = f.path,
       file_size_bytes = f.length,
       received_at = f.modificationTime,
+      processing_started_at = startedAt,
       processed_at = processedAt,
       latency_ms = math.max(0L, processedAt.getTime - f.modificationTime.getTime),
+      preprocess_ms = None,
       inference_ms = None,
       status = StatusRejected,
       error_code = None,

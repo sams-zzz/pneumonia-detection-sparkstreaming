@@ -1,3 +1,10 @@
+// =====================================================================================================
+// FICHIER : SentFilesState.scala (module producer)
+// RÔLE    : la "mémoire" du Producer : la liste des images déjà envoyées, gardée dans
+//           checkpoint/producer/sent-files.txt, pour ne pas les renvoyer au lancement suivant.
+// UTILISÉ PAR : FileProducer (main, publicationSequence, run).
+// =====================================================================================================
+
 package producer.helpers
 
 import java.nio.charset.StandardCharsets

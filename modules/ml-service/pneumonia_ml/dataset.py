@@ -1,4 +1,10 @@
 """Chargement du dataset local chest_xray/{train,val,test}/{NORMAL,PNEUMONIA}/*.jpeg (lecture seule)."""
+# =====================================================================================================
+# FICHIER : modules/ml-service/pneumonia_ml/dataset.py
+# RÔLE    : lister les images du dataset (split + classe déduits des dossiers), compter par split/classe, et
+#           charger les images en tableaux numpy avec le prétraitement de référence.
+# UTILISÉ PAR : train_model.py (entraînement et évaluation), tests/test_real_dataset.py.
+# =====================================================================================================
 from __future__ import annotations
 
 from collections import Counter

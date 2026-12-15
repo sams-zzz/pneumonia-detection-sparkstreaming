@@ -1,4 +1,10 @@
 """Architecture, chargement et identification du modèle."""
+# =====================================================================================================
+# FICHIER : modules/ml-service/pneumonia_ml/model.py
+# RÔLE    : définir le réseau de neurones (CNN), charger le modèle Keras entraîné en vérifiant sa forme, et
+#           calculer sa "version" (nom + empreinte SHA-256 du fichier).
+# UTILISÉ PAR : train_model.py, onnx_export.py, evaluation.py.
+# =====================================================================================================
 from __future__ import annotations
 
 import hashlib

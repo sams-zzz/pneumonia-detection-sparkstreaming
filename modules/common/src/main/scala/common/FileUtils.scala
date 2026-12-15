@@ -1,3 +1,10 @@
+// =====================================================================================================
+// FICHIER : FileUtils.scala (module common)
+// RÔLE    : petites fonctions sur les fichiers : extension d'un nom, fichiers cachés/temporaires à ignorer,
+//           et liste triée des images d'un dossier.
+// UTILISÉ PAR : le Producer (liste des images), le Consumer (validation de l'extension), les tests.
+// =====================================================================================================
+
 package common
 
 import java.io.File

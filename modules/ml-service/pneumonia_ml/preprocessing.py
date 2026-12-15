@@ -1,4 +1,4 @@
-"""Prétraitement UNIQUE, utilisé à l'entraînement, à l'évaluation et par l'API d'inférence.
+"""Prétraitement de référence, utilisé à l'entraînement et à l'évaluation (Python).
 
 Il reproduit exactement le notebook d'origine (Kaggle yahiaag/pneum-detect) :
 
@@ -6,9 +6,20 @@ Il reproduit exactement le notebook d'origine (Kaggle yahiaag/pneum-detect) :
     img = img.resize((150, 150))            # filtre par défaut de Pillow pour une image RGB : BICUBIC
     X = np.array(images).astype('float32') / 255.0
 
-Une seule fonction pour tout le monde : c'est la garantie qu'une image est préparée de la même manière
-pendant l'entraînement et pendant le streaming (sinon le modèle verrait des données différentes en production).
+Pendant le streaming, c'est le Consumer Scala qui prépare les images (consumer.ImagePreprocessing) avant
+de les donner au modèle ONNX. Il reproduit CE code à l'identique (même conversion RGB, même redimensionnement
+bicubique que Pillow, même division par 255) : le test Scala PreprocessingParitySpec le vérifie pixel par
+pixel sur des images de référence produites par Pillow (tests/make_parity_fixtures.py).
+
+Version de Pillow : < 13. Pillow 13 a changé l'ordre interne des passes du redimensionnement (écarts de 1/255
+sur certains pixels) ; le modèle a été entraîné avec une version antérieure, et le Consumer reproduit celle-ci.
 """
+# =====================================================================================================
+# FICHIER : modules/ml-service/pneumonia_ml/preprocessing.py
+# RÔLE    : préparation d'une image côté Python (décoder, vérifier, RGB, 150x150, /255) et règle de décision
+#           (probabilité > seuil -> PNEUMONIA). C'est la RÉFÉRENCE que le Consumer Scala copie à l'identique.
+# UTILISÉ PAR : dataset.py, evaluation.py, onnx_export.py, train_model.py, les tests.
+# =====================================================================================================
 from __future__ import annotations
 
 import io
@@ -45,6 +56,9 @@ def decode_image(data: bytes, min_side: int = 0) -> Image.Image:
         raise InvalidImageError("DECODE_ERROR", f"Image illisible ou corrompue : {exc}") from exc
     if img.format not in SUPPORTED_FORMATS:
         raise InvalidImageError("UNSUPPORTED_FORMAT", f"Format {img.format} non pris en charge (JPEG ou PNG)")
+    if img.mode in ("CMYK", "YCbCr", "LAB", "HSV"):
+        # Jamais une radiographie ; même refus que le Consumer Scala (UNSUPPORTED_COLOR_SPACE).
+        raise InvalidImageError("UNSUPPORTED_COLOR_SPACE", f"Espace couleur {img.mode} non pris en charge (gris ou RGB)")
     width, height = img.size
     if min(width, height) < min_side:
         raise InvalidImageError("IMAGE_TOO_SMALL", f"Image {width}x{height} : moins de {min_side} px de côté")

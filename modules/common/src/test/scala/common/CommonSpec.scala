@@ -1,3 +1,9 @@
+// =====================================================================================================
+// FICHIER : CommonSpec.scala (tests du module common)
+// RÔLE    : tests automatiques (ScalaTest) de PipelineConfig, ImageNaming et FileUtils.
+//           Lancés par "sbt test" : chaque test("...") { ... } doit passer sans erreur.
+// =====================================================================================================
+
 package common
 
 import org.scalatest.funsuite.AnyFunSuite
@@ -13,7 +19,7 @@ class CommonSpec extends AnyFunSuite {
     val cfg = PipelineConfig.fromString("pipeline.incoming-dir=data/incoming\nproducer.batch-size=7", root.resolve("config.properties"))
     assert(cfg.path("pipeline.incoming-dir") == root.toAbsolutePath.resolve("data/incoming").normalize())
     assert(cfg.int("producer.batch-size") == 7)
-    assert(cfg.int("producer.interval-ms") == 3000, "valeur par défaut attendue")
+    assert(cfg.int("producer.interval-ms") == 1000, "valeur par défaut attendue")
   }
 
   test("PipelineConfig : les surcharges clé=valeur l'emportent sur le fichier") {
@@ -25,10 +31,10 @@ class CommonSpec extends AnyFunSuite {
   }
 
   test("PipelineConfig : valeur vide => None, nombre invalide => message explicite") {
-    val cfg = PipelineConfig.fromString("producer.shuffle-seed=\nproducer.limit=abc", tempDir().resolve("c.properties"))
+    val cfg = PipelineConfig.fromString("producer.shuffle-seed=\nproducer.max-images=abc", tempDir().resolve("c.properties"))
     assert(cfg.optLong("producer.shuffle-seed").isEmpty)
-    val e = intercept[IllegalArgumentException](cfg.int("producer.limit"))
-    assert(e.getMessage.contains("producer.limit"))
+    val e = intercept[IllegalArgumentException](cfg.int("producer.max-images"))
+    assert(e.getMessage.contains("producer.max-images"))
   }
 
   test("PipelineConfig : chemin Windows ayant perdu ses antislashs refusé") {
