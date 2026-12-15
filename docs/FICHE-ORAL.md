@@ -30,18 +30,18 @@ code du projet.
 ## 3. Structured Streaming et micro-batch
 - **Simple :** on écrit le traitement comme sur une table statique, et Spark l'applique à chaque nouvel
   arrivage de données.
-- **Technique :** le flux est vu comme une table infinie. À chaque *trigger* (par défaut toutes les 1 s,
+- **Technique :** le flux est vu comme une table infinie. À chaque *trigger* (dans le projet toutes les 2 s,
   `Trigger.ProcessingTime`), Spark liste les nouveaux fichiers (au plus `maxFilesPerTrigger`), crée un
   *micro-batch*, le traite, écrit le résultat puis valide le batch dans le checkpoint.
 - **Dans le projet (les 5 étapes du sujet, une seule requête "predictions") :**
-  - Read : `spark.readStream.format("binaryFile").schema(...).option("maxFilesPerTrigger", 50)` ;
+  - Read : `spark.readStream.format("binaryFile").schema(...).option("maxFilesPerTrigger", 200)` ;
   - Parse / Transform / Predict : `.as[IncomingFile].mapPartitions(BatchInference.processPartition)` ;
   - Write : `.writeStream.format("parquet").option("checkpointLocation", …).start("output/predictions")`.
 - **Le trigger est un objectif, pas une garantie :** si un micro-batch dure 3 s, le suivant démarre dès la fin.
   Si les images arrivent plus vite que le Consumer ne les traite, la file d'attente grandit (benchmark P1).
 - **Taille des lots du Producer ≠ taille des micro-batches :** Spark prend tout ce qui est arrivé depuis le
-  dernier déclenchement, dans la limite de `maxFilesPerTrigger`. 10 images toutes les 250 ms avec un trigger
-  de 1 s donnent des micro-batches d'environ 40 images.
+  dernier déclenchement, dans la limite de `maxFilesPerTrigger`. 10 images par seconde avec un trigger
+  de 2 s donnent des micro-batches d'environ 20 images (mesuré : 19,4 en moyenne).
 
 ## 4. DataFrame et Dataset
 - Un DataFrame est un `Dataset[Row]` sans type statique. Un `Dataset[T]` est typé à la compilation.
@@ -144,7 +144,8 @@ code du projet.
 
 ## 12. Limites de la classification médicale
 - Le dataset est **déséquilibré** (environ 3 PNEUMONIA pour 1 NORMAL dans train) et le modèle ne pondérait pas
-  les classes. Résultat annoncé sur test : rappel NORMAL de 41 %, donc beaucoup de faux positifs.
+  les classes. Résultat sur test : rappel NORMAL de 39 % (143 radios normales sur 234 classées PNEUMONIA), donc beaucoup de
+  faux positifs ; en échange, seulement 4 pneumonies manquées sur 390.
 - Les métriques d'origine sont probablement optimistes, car `test/` a servi à l'EarlyStopping.
 - Le dataset provient d'un seul hôpital et ne contient que des enfants : la généralisation est inconnue.
 - Le modèle ne sait pas reconnaître une image qui n'est pas une radio, et produit quand même un score.
@@ -214,17 +215,21 @@ par un point.
 **Pourquoi le Producer utilise-t-il Spark alors qu'une boucle de copie suffirait ?**
 C'est imposé par le sujet (`sc.binaryFiles`, `parallelize(...).foreachPartition`, `FileUtil.copy`), et c'est
 une démonstration de Spark Core : chaque lot devient un RDD de tâches de copie exécutées en parallèle. Une simple
-boucle Java suffirait pour 5 images, mais le parallélisme compte pour les rafales des benchmarks.
+boucle Java suffirait pour 10 images, mais le parallélisme compte pour les rafales des benchmarks.
 
 **Quel est votre débit temps réel ?**
-Celui mesuré par `run_benchmark.py` sur la machine de démonstration (`benchmark/results/<session>/summary.md`) :
-le plus grand débit d'arrivée de la phase P1 suivi sur toutes les répétitions, et la capacité maximale en
-rafale. On distingue ce débit du débit du modèle seul, qui est un plafond.
+**25 img/s**, mesuré par `run_benchmark.py` sur la machine de démonstration (Intel Core Ultra 7 258V, 8 cœurs ;
+`benchmark/results/20261215-093600/summary.md`) : c'est le plus grand débit d'arrivée de la phase P1 suivi sur
+les 3 répétitions (Spark occupé 91 %, latence p95 3,5 s). À 30 img/s : 1 répétition sur 3 ; à 40 img/s : aucune.
+La capacité maximale en rafale est de **77 img/s**. La démo tourne à 10 img/s, avec de la marge. On distingue ce
+débit du débit du modèle seul (~24 img/s par cœur pour le prétraitement, ~200 img/s pour l'inférence), qui est
+un plafond.
 
-**Pourquoi le trigger à 1 s et pas 5 s ?**
-Avec 5 s, une image attend en moyenne 2,5 s avant même d'être regardée : la latence est dominée par l'attente,
-pas par le calcul. La phase P2 du benchmark montre le compromis : un trigger court donne une latence basse mais
-plus de micro-batches (surcoût fixe de planification et de checkpoint par micro-batch).
+**Pourquoi le trigger à 2 s, et pas 500 ms ou 5 s ?**
+C'est le résultat de la phase P2 (à 15 img/s). Chaque micro-batch coûte environ 1 s fixe (planification,
+checkpoint, écriture). Avec 500 ms ou 1 s, Spark enchaîne les micro-batches sans pause (utilisation 100 %) :
+il ne suit plus. Avec 5 s, il suit, mais une image attend en moyenne 2,5 s avant d'être regardée (latence p95
+6,5 s). 2 s est le meilleur compromis : il suit (utilisation 64 %) avec une latence p95 de 3,5 s.
 
 **Le modèle est-il ré-entraîné à chaque image ?**
 Non. L'entraînement, l'évaluation et l'export sont faits hors ligne, par `train_model.py`. Le Consumer
@@ -259,14 +264,17 @@ Pour lancer Spark dans une JVM séparée de sbt. Cela permet de lui passer les o
 sous Java 17, et évite les conflits de classloader avec sbt.
 
 **Pourquoi ne pas avoir remplacé le modèle par la version ré-entraînée ?**
-Mesures du 2026-10-17 :
+Mesures sur les 624 images de `test/` (modèle utilisé : évalué le 2026-12-15) :
 
 | Modèle | Validation interne | Test : exactitude | Test : rappel NORMAL | Test : ROC AUC |
 |---|---|---|---|---|
-| Fourni (notebook) | — | 76,3 % | 41,0 % | 0,902 |
+| Utilisé (`classifier-8520b732009e`) | — | 76,4 % | 38,9 % | 0,916 |
 | Ré-entraîné (protocole corrigé) | 97 % | 74,7 % | 33,8 % | 0,924 |
 
+Le modèle utilisé a la même architecture que celui du notebook d'origine (`8afe52285ca0` : 76,3 %, AUC 0,902),
+mais vient d'un autre entraînement.
+
 Le modèle ré-entraîné classe un peu mieux (AUC plus élevée), mais il est moins bon au seuil 0,5 : on garde donc
-le modèle d'origine. L'écart entre la validation (97 %) et le test (75 %) révèle surtout un **changement de
+le modèle utilisé. L'écart entre la validation (97 %) et le test (75 %) révèle surtout un **changement de
 distribution** entre `train/` et `test/`. Le notebook d'origine masquait en partie ce problème, parce qu'il
 validait sur le test. Corriger le protocole n'améliore pas les chiffres : cela les rend **honnêtes**.

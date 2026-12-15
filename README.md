@@ -248,8 +248,8 @@ L'interface Spark est sur http://localhost:4040. Après la démonstration : `pyt
 
 **Contrôle sur les vraies données** : avec la configuration par défaut, le Producer diffuse les 624 images de
 `test/` une fois. Une fois tout traité, `monitor` affiche `streaming_evaluation.matrix` : elle doit être
-**identique** à la matrice de `train_model.py evaluate` (NORMAL [96, 138] / PNEUMONIA [10, 380] pour le modèle
-fourni). Si c'est le cas, le prétraitement Scala + ONNX donne les mêmes classes que Pillow + Keras sur toutes les
+**identique** à la matrice de `train_model.py evaluate` (NORMAL [91, 143] / PNEUMONIA [4, 386] pour le modèle
+versionné, `classifier-8520b732009e` : vérifié sur la machine de démonstration). Si c'est le cas, le prétraitement Scala + ONNX donne les mêmes classes que Pillow + Keras sur toutes les
 radiographies.
 
 **Repartir de zéro** : arrêter Consumer et Producer, puis `.\scripts\reset-pipeline.ps1`. Ce script vide
@@ -301,7 +301,7 @@ une ligne par image publiée, avec l'heure exacte de publication.
   le Producer ne réécrit jamais un fichier existant, et le mode boucle utilise des noms uniques.
 - **Renommage atomique.** Garanti dans un même dossier local (NTFS, APFS, ext4). Sur un partage réseau qui ne le
   permet pas, le Producer le signale (`atomic=false` dans le manifeste).
-- **Limites du modèle.** Rappel NORMAL de 41 % sur `test/` : beaucoup de radios normales sont classées PNEUMONIA.
+- **Limites du modèle.** Rappel NORMAL de 39 % sur `test/` : beaucoup de radios normales sont classées PNEUMONIA.
   Une image hors distribution obtient aussi un score : le modèle ne sait pas dire « ce n'est pas une radio ».
 
 ## 12. Benchmarks : trouver le débit temps réel (FPS)
@@ -355,13 +355,13 @@ l'écart-type, jamais un run isolé.
 **Lire les résultats** :
 - Le **débit temps réel** est le plus grand débit d'arrivée de P1 pour lequel `keeps_up` est vrai sur toutes les
   répétitions. Au-delà, Spark est saturé (`utilization` ≈ 100 %), la file d'attente grandit et la latence augmente
-  tout au long du run (exemple mesuré pendant le développement : 36 img/s publiées, 15 img/s traitées,
-  utilisation 99,9 % → ne suit pas ; 8 img/s → suit, utilisation 92 %).
-- La **capacité maximale** est l'`e2e_fps` de la rafale (P1-G). Le débit temps réel lui est inférieur : il faut
+  tout au long du run (mesuré : 40 img/s publiées, 35,9 img/s traitées, utilisation 100 % → ne suit pas ;
+  25 img/s → suit, utilisation 91 %).
+- La **capacité maximale** est l'`e2e_fps` de la rafale (P1-R). Le débit temps réel lui est inférieur : il faut
   de la marge pour absorber les variations.
-- Le **modèle seul** donne le plafond par cœur. Exemple mesuré pendant le développement (machine à 2 cœurs, modèle
-  de même architecture) : le prétraitement d'une radiographie (~1500 px) coûte ~25 ms et l'inférence ~4 ms ;
-  le décodage/redimensionnement limite donc le débit bien avant le modèle. Mesurez sur votre machine.
+- Le **modèle seul** donne le plafond par cœur. Mesuré sur la machine de démonstration : le prétraitement d'une
+  radiographie coûte ~41 ms et l'inférence ONNX ~5 ms (1 thread) ; le décodage/redimensionnement limite donc le
+  débit bien avant le modèle.
 - Taille des lots ≠ taille des micro-batches : Spark prend, à chaque déclenchement, tout ce qui est arrivé (dans
   la limite de `max-files-per-trigger`). Un déclenchement long donne de gros micro-batches (moins de surcoût,
   mais plus d'attente) : c'est le compromis débit/latence que montre P2.
@@ -405,9 +405,9 @@ sbt test                                                     # Scala : 38 tests
 
 | Mesure | Valeur | Source |
 |---|---|---|
-| Modèle fourni (`classifier-8afe52285ca0`), 624 images de `test/`, seuil 0,5 | exactitude **76,3 %**, ROC AUC **0,902**, rappel PNEUMONIA **97,4 %**, rappel NORMAL **41,0 %** ; matrice NORMAL [96, 138] / PNEUMONIA [10, 380] | `artifacts/metrics.json` (2026-10-17, macOS, TF 2.21). Identique au notebook d'origine. |
+| Modèle versionné (`classifier-8520b732009e`), 624 images de `test/`, seuil 0,5 | exactitude **76,4 %**, ROC AUC **0,916**, rappel PNEUMONIA **99,0 %**, rappel NORMAL **38,9 %** ; matrice NORMAL [91, 143] / PNEUMONIA [4, 386] | `artifacts/metrics.json` (2026-12-15, Windows 11, TF 2.21). Même architecture que le notebook d'origine (`8afe52285ca0` : 76,3 %, AUC 0,902), autre entraînement. |
 | Modèle ré-entraîné (`classifier_retrained.keras`) | test : exactitude 74,7 %, ROC AUC 0,924, rappel PNEUMONIA 99,2 %, rappel NORMAL 33,8 % | `artifacts/metrics_classifier_retrained.json`. Non déployé. |
-| Justesse sur le flux | Calculée en direct dans Streamlit et par `train_model.py monitor` | `output/predictions` |
+| Justesse sur le flux | 624 images, 95 NORMAL / 529 PNEUMONIA, 0 rejet, 0 échec : **identique** à l'évaluation hors ligne | Streamlit, `train_model.py monitor` |
 | Débit temps réel (P1, trigger 2 s, 200 fichiers max) | **25 img/s** suivis sur 3/3 répétitions (Spark occupé 91 %, latence p95 3,5 s) ; 30 img/s : 1/3 ; 40 img/s : 0/3 | `benchmark/results/20261215-093600/summary.md` (Windows 11, Intel Core Ultra 7 258V, 8 cœurs) |
 | Capacité maximale (rafale de 600 images) | **77 img/s** (P1-R), 82 img/s avec 2 threads ONNX (P4) | idem |
 | Démonstration : 10 img/s | 9,6 img/s traitées, latence p50 2,2 s / p95 3,2 s, Spark occupé 61 % | idem (P1-C) |

@@ -113,17 +113,20 @@ Voir README §12 pour le détail. Points essentiels :
 
 ## H. Résultats mesurés
 
-| Mesure | Valeur | Conditions |
-|---|---|---|
-| Modèle fourni sur `test/` (624 images) | exactitude 76,3 %, AUC 0,902, matrice [[96, 138], [10, 380]] | `artifacts/metrics.json`, identique au notebook d'origine |
-| Prétraitement d'une radio (~1500 px) | ~24 ms (gris) / ~37 ms (couleur) par image | Conteneur de développement à 2 cœurs |
-| Inférence ONNX | ~3,5 ms par image, 1 thread | Même machine, modèle de même architecture (poids aléatoires) |
-| Mini-benchmark | 5 img/s suivi ; 36 img/s publiées → 15 img/s traitées (saturé, utilisation 99,9 %) ; rafale ≈ 17 img/s | Même machine, 2 cœurs, modèle de substitution |
+Mesures sur la machine de démonstration (Windows 11, Intel Core Ultra 7 258V, 8 cœurs, Java 17), session
+`benchmark/results/20261215-093600` (66 runs, 0 image perdue, 0 doublon, 0 échec) :
 
-**Ces chiffres ne sont pas ceux du projet.** Ils viennent de l'environnement de développement et servent
-seulement à valider la méthode. Une conclusion se dégage malgré tout : le prétraitement (décodage et
-redimensionnement) coûte nettement plus que le modèle. Les vrais résultats sont à produire sur la machine de
-démonstration avec `.\scripts\benchmark.ps1`.
+| Mesure | Valeur | Source |
+|---|---|---|
+| Modèle versionné (`classifier-8520b732009e`) sur `test/` (624 images) | exactitude 76,4 %, AUC 0,916, matrice [[91, 143], [4, 386]] | `artifacts/metrics.json` (même architecture que le notebook d'origine, autre entraînement) |
+| Justesse sur le flux (624 images) | 95 NORMAL / 529 PNEUMONIA, 0 rejet, 0 échec : identique à l'évaluation hors ligne | Streamlit, `train_model.py monitor` |
+| Prétraitement d'une radio (modèle seul) | ~41 ms par image | `model_bench.csv` |
+| Inférence ONNX (modèle seul) | ~5 ms par image avec 1 thread, ~1,2 ms avec 4 threads | `model_bench.csv` |
+| Débit temps réel (P1) | 25 img/s suivis sur 3/3 répétitions (Spark occupé 91 %, latence p95 3,5 s) ; 30 img/s : 1/3 ; 40 img/s : 0/3 | `summary.md` |
+| Capacité maximale (rafale de 600 images) | 77 img/s ; 82 img/s avec 2 threads ONNX (P4) | `summary.md` |
+
+Conclusion confirmée : le prétraitement (décodage et redimensionnement) coûte nettement plus que le modèle, et
+le coût fixe de chaque micro-batch (~1 s) limite le débit temps réel bien avant le modèle.
 
 ## I. Commandes
 
@@ -143,22 +146,20 @@ sbt compile test
 
 ## J. Risques restants
 
-- **Build réel non exécuté ici.** Maven Central était inaccessible depuis l'environnement de développement.
-  Le code a été compilé et testé (38 tests Scala) avec Scala 2.13.16, les jars de Spark **4.0.1** et une
-  doublure de l'API Java d'ONNX Runtime adossée à onnxruntime Python. Les API utilisées existent dans
-  Spark 3.5.0 et ONNX Runtime Java 1.19.2, mais `sbt compile test` sur votre machine reste la vérification de
-  référence.
-- **Windows non testé ici.** Il faut winutils et `hadoop.dll` (Hadoop 3.3.x) ainsi que le Visual C++
-  Redistributable. Le Producer vérifie que le renommage est atomique et l'indique dans le manifeste.
-- **Vrai modèle et vrai dataset.** `test_real_dataset.py` (ignoré ici) compare Keras et ONNX sur de vraies
-  radiographies. À lancer après l'export.
-- **Décodage JPEG** : ImageIO (Java) et libjpeg-turbo (Pillow) ont donné des pixels identiques sur les fichiers
-  testés. Une différence de ±1 reste possible sur des JPEG atypiques. **Contrôle sur les vraies données** :
-  diffuser les 624 images de `test/` (configuration par défaut), puis lancer `train_model.py monitor`. La
-  matrice `streaming_evaluation.matrix` doit être identique à celle de `train_model.py evaluate`
-  ([[96, 138], [10, 380]] pour le modèle fourni). C'est la preuve que prétraitement Scala + ONNX = Pillow + Keras
-  sur les vraies radiographies.
-- **Plan de benchmark** : les débits de P2 et P3 (40 et 80 img/s) sont à recentrer autour du débit maximal
-  mesuré en P1 sur votre machine.
-- **Modèle** : le rappel NORMAL est de 41 % (beaucoup de faux positifs). C'est une limite du modèle fourni, pas
-  du pipeline ; le modèle ré-entraîné n'est pas déployé.
+Points vérifiés depuis la première version de ce rapport :
+
+- **Build réel** : `sbt compile test` passe sur la machine de démonstration (Spark 3.5.0, ONNX Runtime Java
+  1.19.2, Java 17) : 38 tests Scala sur 38.
+- **Windows** : pipeline complet et benchmarks exécutés sous Windows 11 (winutils et `hadoop.dll` pour
+  Hadoop 3.3.x, Visual C++ Redistributable).
+- **Vrai modèle, vraies données** : export Keras → ONNX avec un écart maximal de 1,2e-7 sur 32 images de test.
+  Les 624 images de `test/` diffusées en streaming donnent exactement la matrice de `train_model.py evaluate`
+  ([[91, 143], [4, 386]]) : prétraitement Scala + ONNX = Pillow + Keras sur les vraies radiographies.
+- **Plan de benchmark** : recentré sur la machine (P1 de 1 à 40 img/s, P2 à 15 img/s, P3 et P4 en rafale).
+
+Risques restants :
+
+- **Décodage JPEG** : ImageIO (Java) et libjpeg-turbo (Pillow) ont donné des pixels identiques sur tout le
+  dataset de test. Une différence de ±1 reste possible sur des JPEG atypiques.
+- **Modèle** : le rappel NORMAL est de 39 % (beaucoup de faux positifs). C'est une limite du modèle, pas du
+  pipeline ; le modèle ré-entraîné n'est pas déployé.

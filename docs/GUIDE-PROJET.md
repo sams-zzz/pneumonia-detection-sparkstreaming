@@ -288,7 +288,7 @@ Matrice de confusion du modèle utilisé :
 
 **Lecture** : le modèle rate très peu de pneumonies (4 sur 390), mais donne beaucoup de fausses alertes (143 cas normaux classés pneumonie). Explication probable : le jeu d'entraînement contient environ 3 fois plus de pneumonies que de cas normaux (3 875 contre 1 341). Piste : relever le seuil `ml.threshold` (par exemple 0,7), puis relancer `export-model.ps1`, car le seuil est enregistré dans le fichier ONNX.
 
-> Les fichiers de `artifacts/` et la ligne « Modèle fourni » de la section 15 du README décrivent encore l'ancien modèle. Pour les aligner : `.\.venv\Scripts\python.exe modules\ml-service\train_model.py evaluate`.
+> `artifacts/metrics.json` et la section 15 du README ont été régénérés avec ce modèle (`train_model.py evaluate`, 2026-12-15).
 
 ### 4.2 Le modèle seul, sans Spark (plafond théorique)
 

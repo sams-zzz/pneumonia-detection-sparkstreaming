@@ -1,11 +1,11 @@
 {
   "model": {
-    "path": "/Users/clement.limanton/Desktop/projet-samy/SPARK-STREAMING-PNEUMONIA/models/classifier.keras",
-    "version": "classifier-8afe52285ca0"
+    "path": "C:\\Users\\tamaz\\Documents\\ESGI\\T3\\pneumonia-detection-sparkstreaming\\models\\classifier.keras",
+    "version": "classifier-8520b732009e"
   },
-  "evaluated_at": "2026-10-17T20:08:20+00:00",
+  "evaluated_at": "2026-12-15T15:26:54+00:00",
   "dataset": {
-    "root": "/Users/clement.limanton/Desktop/projet-samy/chest_xray",
+    "root": "C:\\Users\\tamaz\\Documents\\ESGI\\T3\\pneumonia-detection-sparkstreaming\\data\\chest_xray",
     "split": "test",
     "counts": {
       "test": {
@@ -19,34 +19,34 @@
   "metrics": {
     "threshold": 0.5,
     "n_images": 624,
-    "accuracy": 0.7628205128205128,
-    "roc_auc": 0.9015121630506246,
-    "sensitivity_pneumonia": 0.9743589743589743,
-    "specificity_normal": 0.41025641025641024,
+    "accuracy": 0.7644230769230769,
+    "roc_auc": 0.9161735700197239,
+    "sensitivity_pneumonia": 0.9897435897435898,
+    "specificity_normal": 0.3888888888888889,
     "classification_report": {
       "NORMAL": {
-        "precision": 0.9056603773584906,
-        "recall": 0.41025641025641024,
-        "f1-score": 0.5647058823529412,
+        "precision": 0.9578947368421052,
+        "recall": 0.3888888888888889,
+        "f1-score": 0.5531914893617021,
         "support": 234.0
       },
       "PNEUMONIA": {
-        "precision": 0.7335907335907336,
-        "recall": 0.9743589743589743,
-        "f1-score": 0.8370044052863436,
+        "precision": 0.7296786389413988,
+        "recall": 0.9897435897435898,
+        "f1-score": 0.8400435255712732,
         "support": 390.0
       },
-      "accuracy": 0.7628205128205128,
+      "accuracy": 0.7644230769230769,
       "macro avg": {
-        "precision": 0.8196255554746121,
-        "recall": 0.6923076923076923,
-        "f1-score": 0.7008551438196424,
+        "precision": 0.843786687891752,
+        "recall": 0.6893162393162393,
+        "f1-score": 0.6966175074664877,
         "support": 624.0
       },
       "weighted avg": {
-        "precision": 0.7981168500036424,
-        "recall": 0.7628205128205128,
-        "f1-score": 0.7348924591863177,
+        "precision": 0.8152596756541638,
+        "recall": 0.7644230769230769,
+        "f1-score": 0.732474011992684,
         "support": 624.0
       }
     },
@@ -59,12 +59,12 @@
       "columns": "prédiction",
       "matrix": [
         [
-          96,
-          138
+          91,
+          143
         ],
         [
-          10,
-          380
+          4,
+          386
         ]
       ]
     }
@@ -72,42 +72,42 @@
   "threshold_analysis": [
     {
       "threshold": 0.3,
-      "accuracy": 0.7291666666666666,
-      "sensitivity_pneumonia": 0.9897435897435898,
-      "specificity_normal": 0.2948717948717949
+      "accuracy": 0.7275641025641025,
+      "sensitivity_pneumonia": 0.9923076923076923,
+      "specificity_normal": 0.2863247863247863
     },
     {
       "threshold": 0.5,
-      "accuracy": 0.7628205128205128,
-      "sensitivity_pneumonia": 0.9743589743589743,
-      "specificity_normal": 0.41025641025641024
+      "accuracy": 0.7644230769230769,
+      "sensitivity_pneumonia": 0.9897435897435898,
+      "specificity_normal": 0.3888888888888889
     },
     {
       "threshold": 0.7,
-      "accuracy": 0.7964743589743589,
-      "sensitivity_pneumonia": 0.9666666666666667,
-      "specificity_normal": 0.5128205128205128
+      "accuracy": 0.7948717948717948,
+      "sensitivity_pneumonia": 0.9769230769230769,
+      "specificity_normal": 0.49145299145299143
     },
     {
       "threshold": 0.9,
-      "accuracy": 0.8189102564102564,
-      "sensitivity_pneumonia": 0.9025641025641026,
-      "specificity_normal": 0.6794871794871795
+      "accuracy": 0.8493589743589743,
+      "sensitivity_pneumonia": 0.9461538461538461,
+      "specificity_normal": 0.688034188034188
     },
     {
       "threshold": 0.95,
-      "accuracy": 0.8205128205128205,
-      "sensitivity_pneumonia": 0.8641025641025641,
-      "specificity_normal": 0.7478632478632479
+      "accuracy": 0.842948717948718,
+      "sensitivity_pneumonia": 0.8743589743589744,
+      "specificity_normal": 0.7905982905982906
     }
   ],
-  "inference_seconds_total": 0.77,
+  "inference_seconds_total": 1.007,
   "environment": {
-    "python": "3.12.14",
-    "platform": "macOS-26.5.1-arm64-arm-64bit",
+    "python": "3.11.9",
+    "platform": "Windows-10-10.0.26300-SP0",
     "tensorflow": "2.21.0",
-    "keras": "3.15.1",
-    "numpy": "2.5.4",
+    "keras": "3.16.0",
+    "numpy": "2.4.6",
     "pillow": "12.3.0",
     "scikit_learn": "1.9.1"
   }
